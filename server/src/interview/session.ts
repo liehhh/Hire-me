@@ -31,6 +31,9 @@ export interface EvaluatedAnswer {
  */
 export interface InterviewSession {
   sessionId: string;
+  /** Saved-interview flow: SHA-256 of the anonymous cookie that owns this session. Every request is checked against it. */
+  ownerHash?: string;
+  interviewId?: string;
   status: "prepared" | "active" | "finished" | "expired";
   jobProfile: JobProfile;
   candidateProfile: CandidateProfile;

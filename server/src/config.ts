@@ -64,6 +64,14 @@ export const LIMITS = {
   maxGeminiCallsPerSession: 60,
   sessionIdleTtlMs: 45 * 60_000,
   finishedSessionTtlMs: 3 * 60 * 60_000,
+  /** Saved interviews (setup, plan, transcript, report) stay retrievable this long. */
+  savedInterviewTtlMs: 30 * 24 * 60 * 60_000,
+  /** A planning/evaluation job still pending after this long is shown as failed (with Retry), never as "preparing" forever. */
+  jobDeadlineMs: 30 * 60_000,
+  /** Total tries per job (each try already includes the Gemini client's own short retries). */
+  jobMaxAttempts: 4,
+  /** Delay before re-publishing after a failed try: indexed by attempts made so far. */
+  jobBackoffMs: [60_000, 180_000, 420_000],
   /** Per-IP HTTP limit on /api/interview/*. */
   httpRequestsPerMinutePerIp: 60,
 };

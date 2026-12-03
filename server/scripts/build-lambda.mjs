@@ -1,13 +1,16 @@
-// Bundles the Lambda handler (and the AWS SDK clients it uses) into a single
-// ES module at server/lambda-dist/index.mjs. `sam deploy` uploads that folder.
+// Bundles the Lambda handlers (and the AWS SDK clients they use) into ES modules in
+// server/lambda-dist/: index.mjs (API) and worker.mjs (scheduled job worker).
+// `sam deploy` uploads that folder.
 import { build } from "esbuild";
 import { rmSync } from "node:fs";
 
 rmSync("lambda-dist", { recursive: true, force: true });
 
 await build({
-  entryPoints: ["src/lambda/handler.ts"],
-  outfile: "lambda-dist/index.mjs",
+  entryPoints: { index: "src/lambda/handler.ts", worker: "src/lambda/worker.ts" },
+  outdir: "lambda-dist",
+  entryNames: "[name]",
+  outExtension: { ".js": ".mjs" },
   bundle: true,
   platform: "node",
   target: "node22",

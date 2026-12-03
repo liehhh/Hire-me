@@ -90,3 +90,9 @@ export const finishRequestSchema = z.object({
   transcript: z.array(transcriptTurnSchema).max(LIMITS.maxQuestions * 6).default([]),
   retry: z.boolean().optional(),
 }) satisfies z.ZodType<FinishRequest, unknown>;
+
+export const finishInterviewRequestSchema = z.object({
+  transcript: z.array(transcriptTurnSchema).max(LIMITS.maxQuestions * 6).default([]),
+});
+
+export const retryInterviewRequestSchema = z.object({ job: z.enum(["plan", "evaluation"]) });

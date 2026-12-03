@@ -1,138 +1,306 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
-import { Loader2, AlertTriangle, RotateCcw } from "lucide-react";
+import { useCallback, useEffect, useRef, useState } from "react";
+import { Loader2, AlertTriangle, RotateCcw, CheckCircle2 } from "lucide-react";
 import { SetupForm } from "./components/SetupForm";
 import { InterviewPrep } from "./components/InterviewPrep";
 import { CallRoom } from "./components/CallRoom";
 import { FeedbackDashboard } from "./components/FeedbackDashboard";
 import { ApiRequestError, interviewApi } from "./api/interviewApi";
+import { prefetchStart } from "./api/startInterview";
 import { breadcrumb } from "./lib/debugLog";
-import type { AnalyzeResponse, InterviewReport, TranscriptTurn } from "./types";
+import type { InterviewView, TranscriptTurn } from "./types";
 
-interface FinishedInterview {
-  sessionId: string;
+// Planning and the report are prepared by a background worker and saved on the
+// server against this browser's anonymous cookie. The page only ever shows what
+// the server has saved, so closing the tab at any point loses nothing: the next
+// visit asks the server for "my latest interview" and continues from its state.
+
+/** Screens the person chose themselves; everything else follows the saved interview's state. */
+type Local = "auto" | "setup" | "call";
+
+interface UnsavedEnd {
   transcript: TranscriptTurn[];
+  message: string;
 }
 
-type View =
-  | { name: "setup" }
-  | { name: "prep"; analysis: AnalyzeResponse }
-  | { name: "call"; analysis: AnalyzeResponse }
-  | { name: "evaluating"; finished: FinishedInterview }
-  | { name: "report-error"; finished: FinishedInterview; message: string; canRetry: boolean }
-  | { name: "feedback"; report: InterviewReport };
-
-// The prepared interview survives the browser reloading the page (for example
-// when iOS terminates the tab): it returns to the prep screen rather than the
-// empty setup form. A call is restored as "prep" so the interview only starts
-// from a fresh tap, which also unlocks audio.
-const RESUME_KEY = "interview-resume";
-
-function persistView(view: View): void {
-  try {
-    if (view.name === "prep" || view.name === "call") {
-      sessionStorage.setItem(RESUME_KEY, JSON.stringify(view.analysis));
-    } else {
-      sessionStorage.removeItem(RESUME_KEY);
-    }
-  } catch {
-    // Storage unavailable: resume just won't work.
-  }
-}
+const POLL_FIRST_MS = 3_000;
+const POLL_MAX_MS = 15_000;
 
 export default function App() {
-  const [view, setViewState] = useState<View>({ name: "setup" });
-  const setView = (next: View) => {
-    breadcrumb(`view: ${next.name}`);
-    persistView(next);
-    setViewState(next);
-  };
+  const [iv, setIv] = useState<InterviewView | null>(null);
+  const [loaded, setLoaded] = useState(false);
+  const [local, setLocal] = useState<Local>("auto");
+  const [savingEnd, setSavingEnd] = useState(false);
+  const [unsavedEnd, setUnsavedEnd] = useState<UnsavedEnd | null>(null);
+  const [actionError, setActionError] = useState<string | null>(null);
 
-  useEffect(() => {
-    try {
-      const saved = sessionStorage.getItem(RESUME_KEY);
-      if (saved) {
-        breadcrumb("view: restored prep screen after reload");
-        setViewState({ name: "prep", analysis: JSON.parse(saved) as AnalyzeResponse });
-      }
-    } catch {
-      // ignore
-    }
+  const show = useCallback((interview: InterviewView | null, next: Local = "auto") => {
+    breadcrumb(`interview: ${interview ? `plan ${interview.plan.state}, evaluation ${interview.evaluation?.state ?? "none"}` : "none"}`);
+    setIv(interview);
+    setLocal(next);
   }, []);
 
-  // One report request at a time; the server also refuses to regenerate a
-  // report unless asked to retry explicitly.
-  const finishingRef = useRef(false);
+  // Returning visit: pick up this browser's latest saved interview.
+  useEffect(() => {
+    let cancelled = false;
+    interviewApi
+      .currentInterview()
+      .then(({ interview }) => !cancelled && setIv(interview))
+      .catch(() => undefined) // offline or server down: start with the setup form
+      .finally(() => !cancelled && setLoaded(true));
+    return () => {
+      cancelled = true;
+    };
+  }, []);
 
-  const requestReport = async (finished: FinishedInterview, retry: boolean) => {
-    if (finishingRef.current) return;
+  const planPending = iv?.plan.state === "pending";
+  const evaluationPending = iv?.evaluation?.state === "pending";
+  const waiting = loaded && local !== "setup" && !savingEnd && (planPending || evaluationPending);
+  const interviewId = iv?.interviewId;
+
+  // Poll the saved state while the worker is busy. It stops by itself: the server reports "failed" once a job
+  // runs out of attempts or time, so "pending" cannot last forever.
+  useEffect(() => {
+    if (!waiting || !interviewId) return;
+    let cancelled = false;
+    let delay = POLL_FIRST_MS;
+    let timer: ReturnType<typeof setTimeout>;
+    const tick = async () => {
+      try {
+        const { interview } = await interviewApi.getInterview(interviewId);
+        if (!cancelled && interview) setIv(interview);
+      } catch {
+        // transient: try again on the next tick
+      }
+      delay = Math.min(Math.round(delay * 1.4), POLL_MAX_MS);
+      if (!cancelled) timer = setTimeout(tick, delay);
+    };
+    timer = setTimeout(tick, delay);
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+    };
+  }, [waiting, interviewId, planPending, evaluationPending]);
+
+  // The first question only depends on the plan, so it is requested as soon as the prep screen shows.
+  const analysis = iv?.analysis;
+  const evaluating = Boolean(iv?.evaluation);
+  useEffect(() => {
+    if (analysis && !evaluating && local === "auto") prefetchStart(analysis);
+  }, [analysis, evaluating, local]);
+
+  const finishingRef = useRef(false);
+  const saveEnd = async (transcript: TranscriptTurn[]) => {
+    if (finishingRef.current || !iv) return;
     finishingRef.current = true;
-    setView({ name: "evaluating", finished });
+    setSavingEnd(true);
+    setUnsavedEnd(null);
     try {
-      const { report } = await interviewApi.finish({ ...finished, retry });
-      setView({ name: "feedback", report });
+      const { interview } = await interviewApi.finishInterview(iv.interviewId, transcript);
+      show(interview);
     } catch (err) {
-      const e = err instanceof ApiRequestError ? err : null;
-      setView({
-        name: "report-error",
-        finished,
-        message: e?.message ?? "Failed to generate the report.",
-        canRetry: e?.retryable ?? true,
-      });
+      const message = err instanceof ApiRequestError ? err.message : "Could not save your interview.";
+      setUnsavedEnd({ transcript, message });
+      setLocal("auto");
     } finally {
       finishingRef.current = false;
+      setSavingEnd(false);
     }
   };
 
+  const retry = async (job: "plan" | "evaluation") => {
+    if (!iv) return;
+    setActionError(null);
+    try {
+      const { interview } = await interviewApi.retryInterview(iv.interviewId, job);
+      if (interview) show(interview);
+    } catch (err) {
+      setActionError(err instanceof ApiRequestError ? err.message : "Could not retry.");
+    }
+  };
+
+  const startOver = () => show(iv, "setup");
+
+  // ---- which screen -------------------------------------------------------
+  let screen: React.ReactNode;
+
+  if (!loaded) {
+    screen = <Centered title="One moment." detail={<Spinner>Looking for your saved interview.</Spinner>} />;
+  } else if (savingEnd) {
+    screen = <Centered title="Saving your interview." detail={<Spinner>Keeping your transcript safe.</Spinner>} />;
+  } else if (unsavedEnd) {
+    screen = (
+      <Centered
+        icon={<AlertTriangle className="mb-6 h-10 w-10 text-red-500" />}
+        title="That didn't save."
+        detail={
+          <>
+            <p className="mt-6 max-w-xl text-xl text-mute">{unsavedEnd.message}</p>
+            <p className="mt-2 text-[15px] text-mute">Your transcript is still in this tab. Keep it open and try again.</p>
+          </>
+        }
+        actions={
+          <button onClick={() => void saveEnd(unsavedEnd.transcript)} className="btn-primary">
+            <RotateCcw className="h-4 w-4" /> Try saving again
+          </button>
+        }
+      />
+    );
+  } else if (local === "setup" || !iv) {
+    screen = <SetupForm initial={iv?.setup} onSaved={(interview) => show(interview)} />;
+  } else if (local === "call" && iv.analysis) {
+    screen = <CallRoom analysis={iv.analysis} onEnd={(_sessionId, transcript) => void saveEnd(transcript)} />;
+  } else if (iv.evaluation) {
+    if (iv.evaluation.state === "ready" && iv.report) {
+      screen = <FeedbackDashboard report={iv.report} onRestart={startOver} />;
+    } else if (iv.evaluation.state === "failed") {
+      screen = (
+        <FailedScreen
+          title="The report didn't work."
+          message={iv.evaluation.message}
+          note="Your transcript is saved — retrying won't lose it."
+          canRetry={iv.evaluation.retryable !== false}
+          error={actionError}
+          onRetry={() => void retry("evaluation")}
+          onStartOver={startOver}
+        />
+      );
+    } else {
+      screen = (
+        <Centered
+          icon={<CheckCircle2 className="mb-6 h-10 w-10 text-accent" />}
+          title="Writing your report."
+          detail={
+            <>
+              <p className="mt-6 flex items-center gap-2 text-xl text-mute">
+                <Loader2 className="h-5 w-5 animate-spin" /> Grounded in what you actually said.
+              </p>
+              <p className="mt-3 max-w-xl text-[15px] text-mute">
+                Your interview is saved. You can close this tab — open this page again in this browser and the report will be here.
+              </p>
+            </>
+          }
+        />
+      );
+    }
+  } else if (iv.plan.state === "failed") {
+    screen = (
+      <FailedScreen
+        title="Planning didn't work."
+        message={iv.plan.message}
+        note="Your setup is saved."
+        canRetry={iv.plan.retryable !== false}
+        error={actionError}
+        onRetry={() => void retry("plan")}
+        onStartOver={startOver}
+        startOverLabel="Edit inputs"
+      />
+    );
+  } else if (iv.plan.state === "pending" || !iv.analysis) {
+    screen = (
+      <Centered
+        icon={<CheckCircle2 className="mb-6 h-10 w-10 text-accent" />}
+        title="Saved. Planning your interview."
+        detail={
+          <>
+            <p className="mt-6 flex items-center gap-2 text-xl text-mute">
+              <Loader2 className="h-5 w-5 animate-spin" /> Tailored to the role. Usually a minute or two.
+            </p>
+            <p className="mt-3 max-w-xl text-[15px] text-mute">
+              Your setup is saved. You can close this tab — open this page again in this browser and your plan will be here.
+            </p>
+          </>
+        }
+        actions={
+          <button onClick={startOver} className="btn-quiet !px-8 !py-4 !text-[17px]">
+            Edit inputs
+          </button>
+        }
+      />
+    );
+  } else {
+    screen = <InterviewPrep analysis={iv.analysis} onBack={startOver} onStart={() => setLocal("call")} />;
+  }
+
+  return <main className="min-h-dvh">{screen}</main>;
+}
+
+function Spinner({ children }: { children: React.ReactNode }) {
   return (
-    <main className="min-h-dvh">
-      {view.name === "setup" && <SetupForm onAnalyzed={(analysis) => setView({ name: "prep", analysis })} />}
+    <p className="mt-6 flex items-center gap-2 text-xl text-mute">
+      <Loader2 className="h-5 w-5 animate-spin" /> {children}
+    </p>
+  );
+}
 
-      {view.name === "prep" && (
-        <InterviewPrep
-          analysis={view.analysis}
-          onBack={() => setView({ name: "setup" })}
-          onStart={() => setView({ name: "call", analysis: view.analysis })}
-        />
-      )}
+function Centered({
+  icon,
+  title,
+  detail,
+  actions,
+}: {
+  icon?: React.ReactNode;
+  title: string;
+  detail?: React.ReactNode;
+  actions?: React.ReactNode;
+}) {
+  return (
+    <div className="flex min-h-dvh flex-col items-center justify-center px-6 text-center">
+      {icon}
+      <h1 className="display animate-rise !text-[clamp(2.5rem,7vw,6rem)]">{title}</h1>
+      {detail}
+      {actions && <div className="mt-10 flex gap-3">{actions}</div>}
+    </div>
+  );
+}
 
-      {view.name === "call" && (
-        <CallRoom
-          analysis={view.analysis}
-          onEnd={(sessionId, transcript) => void requestReport({ sessionId, transcript }, false)}
-        />
-      )}
-
-      {view.name === "evaluating" && (
-        <div className="flex min-h-dvh flex-col items-center justify-center px-6 text-center">
-          <h1 className="display animate-rise !text-[clamp(2.5rem,8vw,7rem)]">Writing your report.</h1>
-          <p className="mt-6 flex items-center gap-2 text-xl text-mute">
-            <Loader2 className="h-5 w-5 animate-spin" /> Grounded in what you actually said. Up to a minute.
-          </p>
-        </div>
-      )}
-
-      {view.name === "report-error" && (
-        <div className="flex min-h-dvh flex-col items-center justify-center px-6 text-center">
-          <AlertTriangle className="mb-6 h-10 w-10 text-red-500" />
-          <h1 className="display animate-rise !text-[clamp(2.5rem,7vw,6rem)]">That didn't work.</h1>
-          <p className="mt-6 max-w-xl text-xl text-mute">{view.message}</p>
-          <p className="mt-2 text-[15px] text-mute">Your transcript is saved — retrying won't lose it.</p>
-          <div className="mt-10 flex gap-3">
-            {view.canRetry && (
-              <button onClick={() => void requestReport(view.finished, true)} className="btn-primary">
-                <RotateCcw className="h-4 w-4" /> Retry report
-              </button>
-            )}
-            <button onClick={() => setView({ name: "setup" })} className="btn-quiet !px-8 !py-4 !text-[17px]">
-              Start over
+function FailedScreen({
+  title,
+  message,
+  note,
+  canRetry,
+  error,
+  onRetry,
+  onStartOver,
+  startOverLabel = "Start over",
+}: {
+  title: string;
+  message?: string;
+  note: string;
+  canRetry: boolean;
+  error: string | null;
+  onRetry: () => void;
+  onStartOver: () => void;
+  startOverLabel?: string;
+}) {
+  return (
+    <Centered
+      icon={<AlertTriangle className="mb-6 h-10 w-10 text-red-500" />}
+      title={title}
+      detail={
+        <>
+          {message && <p className="mt-6 max-w-xl text-xl text-mute">{message}</p>}
+          <p className="mt-2 text-[15px] text-mute">{note}</p>
+          {error && (
+            <p role="alert" className="mt-4 text-[15px] text-red-600">
+              {error}
+            </p>
+          )}
+        </>
+      }
+      actions={
+        <>
+          {canRetry && (
+            <button onClick={onRetry} className="btn-primary">
+              <RotateCcw className="h-4 w-4" /> Retry
             </button>
-          </div>
-        </div>
-      )}
-
-      {view.name === "feedback" && <FeedbackDashboard report={view.report} onRestart={() => setView({ name: "setup" })} />}
-    </main>
+          )}
+          <button onClick={onStartOver} className="btn-quiet !px-8 !py-4 !text-[17px]">
+            {startOverLabel}
+          </button>
+        </>
+      }
+    />
   );
 }

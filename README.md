@@ -66,6 +66,43 @@ cd client && npm test      # Speech pipeline, conversation state machine
 Request/response types live in `shared/interviewTypes.ts` and are used by both
 packages.
 
+## Saved interviews and the background worker
+
+"Plan my interview" and the end-of-interview report no longer run inside the page's request. Both are
+saved in DynamoDB against an anonymous cookie, published as `interview.plan` / `interview.evaluate` jobs
+to the hosted broker (see `interviewer-api.md`), and processed by a scheduled worker Lambda. Closing the
+tab loses nothing: the page asks the server for this browser's latest interview and continues from its state
+(pending, ready, or failed with Retry). These endpoints exist only in the Lambda app (they need DynamoDB and the
+broker), so `npm run dev` on the Express server does not serve them.
+
+| Route | Purpose |
+| --- | --- |
+| `POST /api/interviews` | Save the setup + a pending plan job, publish it |
+| `GET /api/interviews/current`, `GET /api/interviews/:id` | Saved state (owner cookie required) |
+| `POST /api/interviews/:id/finish` | Save the transcript + a pending evaluation job, publish it |
+| `POST /api/interviews/:id/retry` | New attempt (new stable jobId) after a failure |
+
+Ownership is the cookie alone (`__Host-iai_anon`, random, HttpOnly, Secure; only its SHA-256 is stored). The
+interview and session ids are never enough: another browser gets 404 on the saved-interview routes and on the
+live-interview routes of a saved session.
+
+Where the values go (secrets as SSM SecureString parameters, like the Gemini key; nothing in the frontend):
+
+| Value | API function | Worker function |
+| --- | --- | --- |
+| `BrokerUrl` (template parameter → `INTERVIEWER_BROKER_URL`) | yes | yes |
+| `BrokerProducerTokenParameter` (SSM → `INTERVIEWER_PRODUCER_TOKEN`) | yes | yes (re-publishes from the outbox) |
+| `BrokerWorkerTokenParameter` (SSM → `INTERVIEWER_WORKER_TOKEN`) | **no** | yes |
+| `CookieSameSite`, `ClientOrigin` | yes | no |
+
+The broker's `INTERVIEWER_LEASE_SECONDS` must stay above the worker's 300 s timeout (its default, 900, does).
+
+The page (`amplifyapp.com`) and the Function URL (`lambda-url…on.aws`) are different sites, so the cookie is
+`SameSite=None; Secure; Partitioned` and the Function URL allows credentials for `ClientOrigin`. Safari and some
+privacy modes block such third-party cookies; for those, serve the API from the page's own site (a custom domain,
+or an Amplify rewrite of `/api/*` to the Function URL), point `NEXT_PUBLIC_SERVER_URL` at it and set
+`CookieSameSite=Lax`.
+
 ## Project layout
 
 ```

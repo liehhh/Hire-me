@@ -38,6 +38,23 @@ Parameters:
     Type: String
     Default: aura-2-thalia-en
     Description: Deepgram Aura voice model for the interviewer.
+  BrokerUrl:
+    Type: String
+    Default: ""
+    Description: Public https origin of the message broker (its PUBLIC_ORIGIN), no trailing slash. Empty turns saved interviews off.
+  BrokerProducerTokenParameter:
+    Type: String
+    Default: /interviewerai/broker-producer-token
+    Description: SSM SecureString holding INTERVIEWER_PRODUCER_TOKEN (create it yourself). Read by the API and the worker.
+  BrokerWorkerTokenParameter:
+    Type: String
+    Default: /interviewerai/broker-worker-token
+    Description: SSM SecureString holding INTERVIEWER_WORKER_TOKEN (create it yourself). Read by the worker only.
+  CookieSameSite:
+    Type: String
+    Default: None
+    AllowedValues: [None, Lax]
+    Description: SameSite of the anonymous-session cookie. None while the page (amplifyapp.com) and the API (lambda-url.on.aws) are different sites; Lax once both are served from one site.
 
 Globals:
   Function:
@@ -90,6 +107,10 @@ Resources:
           STT_SESSIONS_PER_DAY: !Ref SttSessionsPerDay
           DEEPGRAM_API_KEY_PARAMETER: !Ref DeepgramApiKeyParameter
           DEEPGRAM_MODEL: !Ref DeepgramModel
+          CLIENT_ORIGIN: !Ref ClientOrigin
+          COOKIE_SAMESITE: !Ref CookieSameSite
+          INTERVIEWER_BROKER_URL: !Ref BrokerUrl
+          INTERVIEWER_PRODUCER_TOKEN_PARAMETER: !Ref BrokerProducerTokenParameter
           NODE_OPTIONS: --enable-source-maps
       Policies:
         - DynamoDBCrudPolicy:
@@ -102,6 +123,10 @@ Resources:
             - Effect: Allow
               Action: ssm:GetParameter
               Resource: !Sub arn:${AWS::Partition}:ssm:${AWS::Region}:${AWS::AccountId}:parameter${DeepgramApiKeyParameter}
+        - Statement:
+            - Effect: Allow
+              Action: ssm:GetParameter
+              Resource: !Sub arn:${AWS::Partition}:ssm:${AWS::Region}:${AWS::AccountId}:parameter${BrokerProducerTokenParameter}
       FunctionUrlConfig:
         AuthType: NONE
         InvokeMode: BUFFERED
@@ -109,7 +134,53 @@ Resources:
           AllowOrigins: [!Ref ClientOrigin]
           AllowMethods: [GET, POST]
           AllowHeaders: [content-type]
+          # The anonymous-session cookie rides on these cross-origin calls.
+          AllowCredentials: true
           MaxAge: 3600
+
+  WorkerLogs:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: !Sub /aws/lambda/${AWS::StackName}-worker
+      RetentionInDays: 14
+
+  # Runs on a schedule, with no browser involved: claims queued jobs from the broker, calls Gemini, saves
+  # results to DynamoDB, then acknowledges. An EventBridge schedule at 1/minute is inside the free tier.
+  WorkerFunction:
+    Type: AWS::Serverless::Function
+    DependsOn: WorkerLogs
+    Properties:
+      FunctionName: !Sub ${AWS::StackName}-worker
+      CodeUri: server/lambda-dist/
+      Handler: worker.handler
+      MemorySize: 512
+      # The broker's lease (INTERVIEWER_LEASE_SECONDS, default 900) must stay longer than this.
+      Timeout: 300
+      Environment:
+        Variables:
+          TABLE_NAME: !Ref Table
+          GEMINI_API_KEY_PARAMETER: !Ref GeminiApiKeyParameter
+          GEMINI_MODEL: !Ref GeminiModel
+          GEMINI_RPD: !Ref GeminiCallsPerDay
+          INTERVIEWER_BROKER_URL: !Ref BrokerUrl
+          INTERVIEWER_PRODUCER_TOKEN_PARAMETER: !Ref BrokerProducerTokenParameter
+          INTERVIEWER_WORKER_TOKEN_PARAMETER: !Ref BrokerWorkerTokenParameter
+          NODE_OPTIONS: --enable-source-maps
+      Policies:
+        - DynamoDBCrudPolicy:
+            TableName: !Ref Table
+        - Statement:
+            - Effect: Allow
+              Action: ssm:GetParameter
+              Resource:
+                - !Sub arn:${AWS::Partition}:ssm:${AWS::Region}:${AWS::AccountId}:parameter${GeminiApiKeyParameter}
+                - !Sub arn:${AWS::Partition}:ssm:${AWS::Region}:${AWS::AccountId}:parameter${BrokerProducerTokenParameter}
+                - !Sub arn:${AWS::Partition}:ssm:${AWS::Region}:${AWS::AccountId}:parameter${BrokerWorkerTokenParameter}
+      Events:
+        Every1Minute:
+          Type: Schedule
+          Properties:
+            Schedule: rate(1 minute)
 
 Outputs:
   ApiUrl:

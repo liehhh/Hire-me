@@ -703,13 +703,7 @@ export class InterviewService {
     // every page refresh. The client must ask explicitly.
     if (session.reportError && !input.retry) throw session.reportError;
 
-    if (session.status !== "finished") {
-      session.endedEarlyByCandidate = session.currentQuestion !== undefined;
-      session.status = "finished";
-      session.endedAt = this.iso();
-      session.inFlight?.controller.abort();
-      this.mergeClientTranscript(session, input.transcript);
-    }
+    this.endInterview(session, input.transcript);
 
     session.reportPromise = this.runReport(session)
       .then((report) => {
@@ -725,6 +719,20 @@ export class InterviewService {
         session.reportPromise = undefined;
       });
     return session.reportPromise;
+  }
+
+  /**
+   * Closes the interview and folds in answers the client captured but never submitted.
+   * Idempotent. Separate from report generation so the transcript can be saved
+   * durably before the (slow) report is produced elsewhere.
+   */
+  endInterview(session: InterviewSession, clientTranscript: TranscriptTurn[]) {
+    if (session.status === "finished") return;
+    session.endedEarlyByCandidate = session.currentQuestion !== undefined;
+    session.status = "finished";
+    session.endedAt = this.iso();
+    session.inFlight?.controller.abort();
+    this.mergeClientTranscript(session, clientTranscript);
   }
 
   /** Adds answers the client captured but never got to submit (e.g. ended mid-answer). */

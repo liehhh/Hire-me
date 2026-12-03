@@ -412,6 +412,47 @@ export interface FinishResponse {
   report: InterviewReport;
 }
 
+// ---------------------------------------------------------------------------
+// Saved interviews (anonymous, cookie-owned; planned and evaluated by a worker)
+// ---------------------------------------------------------------------------
+
+export type JobState = "pending" | "ready" | "failed";
+
+export interface JobView {
+  state: JobState;
+  /** Why it failed, for the person. */
+  message?: string;
+  /** Whether "Retry" can help (false e.g. when the job description itself was rejected). */
+  retryable?: boolean;
+}
+
+/** What the browser sees of a saved interview. */
+export interface InterviewView {
+  interviewId: string;
+  createdAt: string;
+  /** The full setup the person submitted, so it can be shown and edited again. */
+  setup: AnalyzeRequest;
+  plan: JobView;
+  /** Present once the plan is ready. */
+  analysis?: AnalyzeResponse;
+  /** Present once the interview has ended. */
+  evaluation?: JobView;
+  report?: InterviewReport;
+}
+
+export interface InterviewEnvelope {
+  /** null when this browser has no saved interview. */
+  interview: InterviewView | null;
+}
+
+export interface FinishInterviewRequest {
+  transcript: TranscriptTurn[];
+}
+
+export interface RetryInterviewRequest {
+  job: "plan" | "evaluation";
+}
+
 export type ApiErrorCode =
   | "VALIDATION_ERROR"
   | "SESSION_NOT_FOUND"

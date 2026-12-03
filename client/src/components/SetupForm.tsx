@@ -3,10 +3,9 @@
 import { useRef, useState } from "react";
 import { ArrowRight, FileUp, Loader2 } from "lucide-react";
 import { interviewApi, ApiRequestError } from "../api/interviewApi";
-import { prefetchStart } from "../api/startInterview";
 import type {
   AnalyzeRequest,
-  AnalyzeResponse,
+  InterviewView,
   InterviewMode,
   PreferredLength,
 } from "../types";
@@ -48,17 +47,20 @@ const LENGTHS: { value: PreferredLength; label: string }[] = [
 ];
 
 interface SetupFormProps {
-  onAnalyzed: (analysis: AnalyzeResponse) => void;
+  /** Called once the setup and its planning job are durably saved. */
+  onSaved: (interview: InterviewView) => void;
+  /** A previously saved setup to start from. */
+  initial?: AnalyzeRequest;
 }
 
-export function SetupForm({ onAnalyzed }: SetupFormProps) {
-  const [jobDescription, setJobDescription] = useState("");
-  const [resume, setResume] = useState("");
-  const [targetRole, setTargetRole] = useState("");
-  const [companyName, setCompanyName] = useState("");
-  const [interviewMode, setInterviewMode] = useState<InterviewMode>("mixed");
+export function SetupForm({ onSaved, initial }: SetupFormProps) {
+  const [jobDescription, setJobDescription] = useState(initial?.jobDescription ?? "");
+  const [resume, setResume] = useState(initial?.resumeText ?? "");
+  const [targetRole, setTargetRole] = useState(initial?.targetRole ?? "");
+  const [companyName, setCompanyName] = useState(initial?.companyName ?? "");
+  const [interviewMode, setInterviewMode] = useState<InterviewMode>(initial?.interviewMode ?? "mixed");
   const [preferredLength, setPreferredLength] =
-    useState<PreferredLength>("standard");
+    useState<PreferredLength>(initial?.preferredLength ?? "standard");
   const [isLoading, setIsLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
@@ -152,10 +154,8 @@ export function SetupForm({ onAnalyzed }: SetupFormProps) {
     inFlightRef.current = true;
     setIsLoading(true);
     try {
-      const analysis = await interviewApi.analyze(body);
-      // Generate the first question while the candidate is still on the prep screen.
-      prefetchStart(analysis);
-      onAnalyzed(analysis);
+      const { interview } = await interviewApi.createInterview(body);
+      if (interview) onSaved(interview);
     } catch (err) {
       const message =
         err instanceof ApiRequestError ? err.message : "Something went wrong.";
@@ -355,7 +355,7 @@ export function SetupForm({ onAnalyzed }: SetupFormProps) {
             {isLoading ? (
               <>
                 <Loader2 className="h-5 w-5 animate-spin" />
-                Planning your interview…
+                Saving your setup…
               </>
             ) : (
               <>

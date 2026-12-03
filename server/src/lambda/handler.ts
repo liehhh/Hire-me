@@ -1,6 +1,7 @@
 import { DynamoDBClient } from "@aws-sdk/client-dynamodb";
 import { DynamoDBDocumentClient } from "@aws-sdk/lib-dynamodb";
 import { GetParameterCommand, SSMClient } from "@aws-sdk/client-ssm";
+import { loadBrokerTokens, loadGeminiKey } from "./secrets.js";
 import type { UrlEvent, UrlResult } from "./app.js";
 import { createDeepgramTokenIssuer } from "../services/stt/sttService.js";
 import { createDeepgramSynthesizer } from "../services/tts/ttsService.js";
@@ -9,16 +10,6 @@ import { createDeepgramSynthesizer } from "../services/tts/ttsService.js";
 // Parameter Store, not in the function's environment: it is fetched once per
 // cold start, and `config` is imported only afterwards because it reads
 // process.env at import time.
-
-async function loadGeminiKey() {
-  if (process.env.GEMINI_API_KEY) return; // e.g. local test runs
-  const name = process.env.GEMINI_API_KEY_PARAMETER;
-  if (!name) throw new Error("Set GEMINI_API_KEY_PARAMETER (SSM parameter name) or GEMINI_API_KEY.");
-  const out = await new SSMClient({}).send(new GetParameterCommand({ Name: name, WithDecryption: true }));
-  const value = out.Parameter?.Value;
-  if (!value) throw new Error(`SSM parameter ${name} is empty.`);
-  process.env.GEMINI_API_KEY = value;
-}
 
 /** The voice key is optional: without it the app runs and /api/tts answers 404 (the browser then uses its own voice). */
 async function loadDeepgramKey() {
@@ -36,8 +27,8 @@ async function loadDeepgramKey() {
 
 async function init() {
   // Independent SSM reads: one round trip of cold-start latency instead of two.
-  await Promise.all([loadGeminiKey(), loadDeepgramKey()]);
-  const [{ config, LIMITS }, { generateStructured }, { InterviewService }, { SessionStore }, { DynamoStore }, { createLambdaApp }] =
+  await Promise.all([loadGeminiKey(), loadDeepgramKey(), loadBrokerTokens({ producer: true, worker: false })]);
+  const [{ config, LIMITS }, { generateStructured }, { InterviewService }, { SessionStore }, { DynamoStore }, { createLambdaApp }, { InterviewStore }, { createBrokerClient }] =
     await Promise.all([
       import("../config.js"),
       import("../services/gemini/geminiClient.js"),
@@ -45,10 +36,31 @@ async function init() {
       import("../interview/session.js"),
       import("../persistence/dynamoStore.js"),
       import("./app.js"),
+      import("../jobs/interviewStore.js"),
+      import("../jobs/brokerClient.js"),
     ]);
 
   const store = new SessionStore();
+  const doc = DynamoDBDocumentClient.from(new DynamoDBClient({}));
+  const table = process.env.TABLE_NAME ?? "InterviewerAI";
+
+  // Saved interviews need the broker (URL + producer token). Without them the endpoints stay off (404).
+  const { INTERVIEWER_BROKER_URL: brokerUrl, INTERVIEWER_PRODUCER_TOKEN: producerToken } = process.env;
+  const saved =
+    brokerUrl && producerToken
+      ? {
+          interviews: new InterviewStore(doc, table),
+          producer: createBrokerClient({ baseUrl: brokerUrl, producerToken }),
+          // The page (Amplify) and this Function URL are different sites, so the cookie must be SameSite=None.
+          // Set COOKIE_SAMESITE=Lax when both are served from one site (custom domain / same-origin proxy).
+          cookie: { secure: true, sameSite: (process.env.COOKIE_SAMESITE === "Lax" ? "Lax" : "None") as "Lax" | "None" },
+          allowedOrigin: process.env.CLIENT_ORIGIN,
+        }
+      : undefined;
+  if (!saved) console.warn("[jobs] INTERVIEWER_BROKER_URL / producer token not set: saved interviews are disabled.");
+
   return createLambdaApp({
+    saved,
     tts:
       // Read from the environment, not `config`: that module is cached for the life of the
       // instance, so it would keep the empty key from a failed first attempt.
@@ -70,7 +82,7 @@ async function init() {
         : undefined,
     service: new InterviewService(generateStructured, store),
     store,
-    db: new DynamoStore(DynamoDBDocumentClient.from(new DynamoDBClient({})), process.env.TABLE_NAME ?? "InterviewerAI"),
+    db: new DynamoStore(doc, table),
     model: config.geminiModel,
     httpRequestsPerMinutePerIp: LIMITS.httpRequestsPerMinutePerIp,
     geminiCallsPerDay: config.geminiRequestsPerDay,

@@ -1,0 +1,364 @@
+import { describe, expect, it } from "vitest";
+import { InterviewService } from "../interview/interviewService.js";
+import { SessionStore } from "../interview/session.js";
+import {
+  blueprintOutput,
+  fakeGenerate,
+  jobOutput,
+  liveTurnEvalOutput,
+  liveTurnOutput,
+  questionDraft,
+  reportOutput,
+} from "../interview/testFixtures.js";
+import { createLambdaApp, type UrlEvent } from "../lambda/app.js";
+import { DynamoStore } from "../persistence/dynamoStore.js";
+import { createMemoryDynamo } from "../persistence/memoryDynamo.js";
+import { AppError } from "../services/gemini/geminiErrors.js";
+import { BrokerError, type BrokerClient, type BrokerJob } from "./brokerClient.js";
+import { InterviewStore } from "./interviewStore.js";
+import { runWorker } from "./worker.js";
+
+// ---- fakes ------------------------------------------------------------------
+
+/** A queue with leases and receipts, like the real broker; `mode` injects publish failures. */
+function fakeBroker() {
+  type Msg = { job: BrokerJob; messageId: string };
+  const ready: Msg[] = [];
+  const leased = new Map<string, Msg>();
+  const published: unknown[] = [];
+  const acked: string[] = [];
+  let n = 0;
+  const state = { mode: "ok" as "ok" | "down" | "unknown" };
+  const broker: Pick<BrokerClient, "publish" | "claim" | "ack"> = {
+    async publish(job) {
+      published.push(job);
+      if (state.mode === "down") throw new BrokerError(503, "broker_unavailable", "down");
+      ready.push({ job, messageId: `m${++n}` });
+      // The connection dropped after the broker had recorded it: the caller cannot know.
+      if (state.mode === "unknown") throw new BrokerError(0, "outcome_unknown", "unknown");
+    },
+    async claim() {
+      const msg = ready.shift();
+      if (!msg) return undefined;
+      const receipt = `r${++n}`;
+      leased.set(receipt, msg);
+      return { job: { ...msg.job, messageId: msg.messageId }, redelivered: false, receipt };
+    },
+    async ack(receipt) {
+      const msg = leased.get(receipt);
+      if (!msg) return "stale";
+      leased.delete(receipt);
+      acked.push(msg.job.jobId);
+      return "acknowledged";
+    },
+  };
+  /** The lease expired / the ack was lost: every leased message is delivered again. */
+  const redeliverLeased = () => {
+    ready.push(...leased.values());
+    leased.clear();
+  };
+  return { broker, state, ready, published, acked, redeliverLeased, redeliver: (m: Msg) => ready.push(m) };
+}
+
+// ---- harness ----------------------------------------------------------------
+
+const ORIGIN = "https://app.example";
+const JD = "We are hiring a Junior Frontend Engineer with React and strong JavaScript skills to build UI components.";
+const setup = { jobDescription: JD, interviewMode: "mixed", preferredLength: "standard", companyName: "Acme" };
+
+function harness() {
+  const { client, items } = createMemoryDynamo();
+  const clock = { now: 1_800_000_000_000 };
+  const queue = fakeBroker();
+  const gemini = { failPlan: false, failReport: false };
+  const fake = fakeGenerate({
+    job_analysis: () => (gemini.failPlan ? new AppError("GEMINI_UNAVAILABLE", "overloaded", 503, true) : jobOutput()),
+    interview_blueprint: blueprintOutput(),
+    first_question: { openingText: "Hi, I'm Maya.", question: questionDraft() },
+    live_turn: () => liveTurnOutput(),
+    live_turn_eval: () => liveTurnEvalOutput(),
+    final_report: () => (gemini.failReport ? new AppError("GEMINI_UNAVAILABLE", "overloaded", 503, true) : reportOutput()),
+  });
+  const db = new DynamoStore(client, "t", () => clock.now);
+  const interviews = new InterviewStore(client, "t", () => clock.now);
+
+  /** A browser: its cookie jar is all that identifies it. A fresh Browser is a different person. */
+  const browser = () => {
+    const jar: { cookie?: string; lastSetCookie?: string } = {};
+    const call = async (method: "GET" | "POST", path: string, body?: unknown, origin: string | undefined = ORIGIN) => {
+      // A new SessionStore + app per request, like separate Lambda instances that share only DynamoDB.
+      const store = new SessionStore();
+      const app = createLambdaApp({
+        service: new InterviewService(fake.generate, store),
+        store,
+        db,
+        model: "test-model",
+        httpRequestsPerMinutePerIp: 1000,
+        geminiCallsPerDay: 0,
+        sessionTtlMs: 3_600_000,
+        saved: { interviews, producer: queue.broker, cookie: { secure: true, sameSite: "None" }, allowedOrigin: ORIGIN },
+      });
+      const event: UrlEvent = {
+        rawPath: path,
+        body: body === undefined ? undefined : JSON.stringify(body),
+        headers: origin && method === "POST" ? { origin } : {},
+        cookies: jar.cookie ? [jar.cookie] : undefined,
+        requestContext: { http: { method, sourceIp: "1.2.3.4" } },
+      };
+      const res = await app(event);
+      if (res.cookies?.[0]) {
+        jar.lastSetCookie = res.cookies[0];
+        jar.cookie = res.cookies[0].split(";")[0];
+      }
+      return { status: res.statusCode, body: JSON.parse(res.body), cookies: res.cookies };
+    };
+    return { jar, call };
+  };
+
+  /** One scheduled worker invocation (its own service and session store, no browser). */
+  const runWorkerOnce = () => {
+    const store = new SessionStore();
+    return runWorker(
+      {
+        broker: queue.broker,
+        interviews,
+        db,
+        service: new InterviewService(fake.generate, store),
+        store,
+        geminiCallsPerDay: 0,
+        now: () => clock.now,
+      },
+      () => 280_000
+    );
+  };
+
+  return { browser, queue, items, gemini, fake, clock, runWorkerOnce, interviews };
+}
+
+/** Creates a plan and runs it to "ready"; returns the browser and view. */
+async function plannedInterview(h: ReturnType<typeof harness>) {
+  const owner = h.browser();
+  const created = await owner.call("POST", "/api/interviews", setup);
+  await h.runWorkerOnce();
+  const current = await owner.call("GET", "/api/interviews/current");
+  return { owner, id: created.body.interview.interviewId as string, view: current.body.interview };
+}
+
+// ---- tests ------------------------------------------------------------------
+
+describe("saved plan survives closing the tab", () => {
+  it("saves setup + a pending job before answering, publishes only identifiers, and resumes from the cookie alone", async () => {
+    const h = harness();
+    const owner = h.browser();
+
+    const created = await owner.call("POST", "/api/interviews", setup);
+    expect(created.status).toBe(201);
+    expect(created.body.interview.plan.state).toBe("pending");
+    expect(created.body.interview.setup.jobDescription).toBe(JD);
+
+    // The cookie: opaque, HttpOnly, Secure, cross-site capable.
+    const cookie = owner.jar.lastSetCookie!;
+    expect(cookie).toMatch(/^__Host-iai_anon=[A-Za-z0-9_-]{43};/);
+    expect(cookie).toMatch(/HttpOnly/);
+    expect(cookie).toMatch(/Secure/);
+    expect(cookie).toMatch(/SameSite=None/);
+    expect(cookie).toMatch(/Path=\//);
+
+    // Durable and published with the stable jobId: exactly {type, interviewId, jobId}.
+    const id = created.body.interview.interviewId as string;
+    expect(h.queue.published).toEqual([{ type: "interview.plan", interviewId: id, jobId: `plan-${id}-1` }]);
+    expect(JSON.stringify([...h.items.values()])).not.toContain(cookie.split(";")[0]!.split("=")[1]); // only a digest is stored
+
+    // "Close the tab": nothing in memory. A new page load with the same cookie sees the saved setup and state.
+    const again = await owner.call("GET", "/api/interviews/current");
+    expect(again.body.interview.interviewId).toBe(id);
+    expect(again.body.interview.plan.state).toBe("pending");
+    expect(again.body.interview.setup.companyName).toBe("Acme");
+
+    // The worker runs with no browser anywhere.
+    expect(await h.runWorkerOnce()).toMatchObject({ processed: 1 });
+    expect(h.queue.acked).toEqual([`plan-${id}-1`]);
+
+    const ready = await owner.call("GET", `/api/interviews/${id}`);
+    expect(ready.body.interview.plan.state).toBe("ready");
+    expect(ready.body.interview.analysis.interviewBlueprint.totalQuestions).toBeGreaterThan(0);
+  });
+
+  it("a different browser cannot read it, even knowing the interview and session ids", async () => {
+    const h = harness();
+    const { owner, id, view } = await plannedInterview(h);
+    const sessionId = view.analysis.sessionId as string;
+    const stranger = h.browser();
+
+    expect((await stranger.call("GET", "/api/interviews/current")).body.interview).toBeNull();
+    expect((await stranger.call("GET", `/api/interviews/${id}`)).status).toBe(404); // no cookie
+
+    // A stranger who has their own cookie (created their own interview) is still refused.
+    await stranger.call("POST", "/api/interviews", setup);
+    expect((await stranger.call("GET", `/api/interviews/${id}`)).status).toBe(404);
+    expect((await stranger.call("POST", `/api/interviews/${id}/retry`, { job: "plan" })).status).toBe(404);
+    expect((await stranger.call("POST", `/api/interviews/${id}/finish`, { transcript: [] })).status).toBe(404);
+
+    // The live-interview routes check the owner too, not just the session id.
+    expect((await stranger.call("POST", "/api/interview/start", { sessionId })).status).toBe(404);
+    expect((await h.browser().call("POST", "/api/interview/start", { sessionId })).status).toBe(404);
+    expect((await owner.call("POST", "/api/interview/start", { sessionId })).status).toBe(200);
+
+    // Cross-origin state changes are refused outright.
+    expect((await owner.call("POST", "/api/interviews", setup, "https://evil.example")).status).toBe(403);
+  });
+});
+
+describe("saved evaluation survives closing the tab", () => {
+  it("saves the transcript + a pending job, then the same browser retrieves the report later; others cannot", async () => {
+    const h = harness();
+    const { owner, id, view } = await plannedInterview(h);
+    const sessionId = view.analysis.sessionId as string;
+
+    const started = await owner.call("POST", "/api/interview/start", { sessionId });
+    await owner.call("POST", "/api/interview/respond", {
+      sessionId,
+      turnId: 1,
+      questionId: started.body.firstQuestion.id,
+      candidateTranscript: "State lives in the component; props come from the parent.",
+      completionReason: "manual",
+      elapsedSeconds: 30,
+    });
+
+    // The old synchronous finish is closed for saved interviews.
+    expect((await owner.call("POST", "/api/interview/finish", { sessionId, transcript: [] })).status).toBe(409);
+
+    const finished = await owner.call("POST", `/api/interviews/${id}/finish`, { transcript: [] });
+    expect(finished.status).toBe(200);
+    expect(finished.body.interview.evaluation).toEqual({ state: "pending" });
+    expect(h.queue.published.at(-1)).toEqual({ type: "interview.evaluate", interviewId: id, jobId: `eval-${id}-1` });
+
+    // Ending twice does not create a second job.
+    await owner.call("POST", `/api/interviews/${id}/finish`, { transcript: [] });
+    expect(h.queue.published.filter((j: any) => j.type === "interview.evaluate")).toHaveLength(1);
+
+    // Tab closed. Later the worker finishes; the owner comes back and finds the report.
+    await h.runWorkerOnce();
+    const back = await owner.call("GET", "/api/interviews/current");
+    expect(back.body.interview.evaluation.state).toBe("ready");
+    expect(back.body.interview.report.recommendation).toBeDefined();
+
+    const stranger = h.browser();
+    await stranger.call("POST", "/api/interviews", setup);
+    expect((await stranger.call("GET", `/api/interviews/${id}`)).status).toBe(404);
+    expect((await h.browser().call("GET", `/api/interviews/${id}`)).status).toBe(404);
+    expect(JSON.stringify((await stranger.call("GET", "/api/interviews/current")).body)).not.toContain("recommendation");
+  });
+
+  it("treats redelivery as normal: a saved result is acknowledged without calling Gemini again", async () => {
+    const h = harness();
+    const { owner, id, view } = await plannedInterview(h);
+    const sessionId = view.analysis.sessionId as string;
+    const started = await owner.call("POST", "/api/interview/start", { sessionId });
+    await owner.call("POST", "/api/interview/respond", {
+      sessionId,
+      turnId: 1,
+      questionId: started.body.firstQuestion.id,
+      candidateTranscript: "My answer.",
+      completionReason: "manual",
+      elapsedSeconds: 10,
+    });
+    await owner.call("POST", `/api/interviews/${id}/finish`, { transcript: [] });
+
+    const original = h.queue.ready[0]!;
+    await h.runWorkerOnce();
+    const reportCalls = () => h.fake.calls.filter((c) => c === "final_report").length;
+    expect(reportCalls()).toBe(1);
+
+    // Same job delivered twice more (lost ack / producer retry creating a new messageId).
+    h.queue.redeliver(original);
+    h.queue.redeliver({ job: original.job, messageId: "another-message-id" });
+    await h.runWorkerOnce();
+
+    expect(reportCalls()).toBe(1);
+    expect(h.queue.acked.filter((j) => j === `eval-${id}-1`)).toHaveLength(3);
+  });
+});
+
+describe("closing the save/publish gap", () => {
+  it("keeps the work when publishing fails, and the worker's sweep publishes the same jobId later", async () => {
+    const h = harness();
+    h.queue.state.mode = "down";
+    const owner = h.browser();
+
+    const created = await owner.call("POST", "/api/interviews", setup);
+    expect(created.status).toBe(201); // saved, even though the broker never confirmed
+    const id = created.body.interview.interviewId as string;
+    expect(h.queue.ready).toHaveLength(0);
+
+    h.queue.state.mode = "ok";
+    expect(await h.runWorkerOnce()).toMatchObject({ published: 1, processed: 1 });
+    expect(h.queue.published.map((j: any) => j.jobId)).toEqual([`plan-${id}-1`, `plan-${id}-1`]);
+    expect((await owner.call("GET", `/api/interviews/${id}`)).body.interview.plan.state).toBe("ready");
+    expect(await h.interviews.outboxEntries()).toEqual([]);
+  });
+
+  it("an unknown publish outcome plus the retry yields duplicate messages but one result", async () => {
+    const h = harness();
+    h.queue.state.mode = "unknown"; // queued, but the confirmation was lost
+    const owner = h.browser();
+    const created = await owner.call("POST", "/api/interviews", setup);
+    const id = created.body.interview.interviewId as string;
+    h.queue.state.mode = "ok";
+
+    await h.runWorkerOnce(); // sweep publishes again (second message), worker drains both
+    expect(h.queue.acked).toEqual([`plan-${id}-1`, `plan-${id}-1`]);
+    expect(h.fake.calls.filter((c) => c === "job_analysis")).toHaveLength(1);
+    expect((await owner.call("GET", "/api/interviews/current")).body.interview.plan.state).toBe("ready");
+  });
+});
+
+describe("Gemini overload", () => {
+  it("retries with backoff a bounded number of times, then reports failure with a Retry that works", async () => {
+    const h = harness();
+    h.gemini.failPlan = true;
+    const owner = h.browser();
+    const created = await owner.call("POST", "/api/interviews", setup);
+    const id = created.body.interview.interviewId as string;
+    const state = async () => (await owner.call("GET", `/api/interviews/${id}`)).body.interview;
+
+    await h.runWorkerOnce(); // attempt 1 fails -> acknowledged, re-queued through the outbox with a delay
+    expect((await state()).plan.state).toBe("pending");
+    expect(h.queue.acked).toHaveLength(1);
+
+    await h.runWorkerOnce(); // too early: backoff has not elapsed, nothing is published
+    expect(h.fake.calls.filter((c) => c === "job_analysis")).toHaveLength(1);
+
+    for (let i = 0; i < 6; i++) {
+      h.clock.now += 8 * 60_000;
+      await h.runWorkerOnce();
+    }
+    // Exactly the allowed number of attempts, then a visible failure rather than endless "preparing".
+    expect(h.fake.calls.filter((c) => c === "job_analysis")).toHaveLength(4);
+    const failed = await state();
+    expect(failed.plan.state).toBe("failed");
+    expect(failed.plan.retryable).toBe(true);
+    expect(failed.plan.message).toMatch(/busy/i);
+    expect(await h.interviews.outboxEntries()).toEqual([]);
+
+    // Retry = a new stable jobId; Gemini is healthy again.
+    h.gemini.failPlan = false;
+    const retried = await owner.call("POST", `/api/interviews/${id}/retry`, { job: "plan" });
+    expect(retried.body.interview.plan.state).toBe("pending");
+    expect(h.queue.published.at(-1)).toEqual({ type: "interview.plan", interviewId: id, jobId: `plan-${id}-2` });
+    await h.runWorkerOnce();
+    expect((await state()).plan.state).toBe("ready");
+  });
+
+  it("never reports 'pending' past the deadline, even if the worker never ran", async () => {
+    const h = harness();
+    h.queue.state.mode = "down";
+    const owner = h.browser();
+    const created = await owner.call("POST", "/api/interviews", setup);
+    const id = created.body.interview.interviewId as string;
+
+    h.clock.now += 31 * 60_000;
+    const view = (await owner.call("GET", `/api/interviews/${id}`)).body.interview;
+    expect(view.plan).toMatchObject({ state: "failed", retryable: true });
+  });
+});

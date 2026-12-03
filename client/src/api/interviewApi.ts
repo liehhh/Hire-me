@@ -7,6 +7,8 @@ import type {
   EvaluateResponse,
   FinishRequest,
   FinishResponse,
+  InterviewEnvelope,
+  TranscriptTurn,
   SttTokenResponse,
   RespondRequest,
   RespondResponse,
@@ -37,14 +39,16 @@ export class ApiRequestError extends Error {
 
 export const isCancelled = (err: unknown) => err instanceof ApiRequestError && err.code === "CANCELLED";
 
-async function postTo<T>(route: string, body: unknown, signal?: AbortSignal): Promise<T> {
+async function requestJson<T>(method: "GET" | "POST", route: string, body?: unknown, signal?: AbortSignal): Promise<T> {
   let res: Response;
   try {
     res = await fetch(`${SERVER_URL}${route}`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(body),
+      method,
+      headers: body === undefined ? undefined : { "Content-Type": "application/json" },
+      body: body === undefined ? undefined : JSON.stringify(body),
       signal,
+      // The anonymous-session cookie identifies this browser to the saved-interview endpoints.
+      credentials: "include",
     });
   } catch (err) {
     if (signal?.aborted) throw new ApiRequestError("CANCELLED", "Request cancelled.", false);
@@ -65,6 +69,8 @@ async function postTo<T>(route: string, body: unknown, signal?: AbortSignal): Pr
   return (await res.json()) as T;
 }
 
+const postTo = <T>(route: string, body: unknown, signal?: AbortSignal) => requestJson<T>("POST", route, body, signal);
+
 const post = <T>(path: string, body: unknown, signal?: AbortSignal) =>
   postTo<T>(`/api/interview/${path}`, body, signal);
 
@@ -75,6 +81,19 @@ export const interviewApi = {
   /** Scores an answer already submitted via respond(). Fire-and-forget: nothing the candidate waits on. */
   evaluate: (body: EvaluateRequest, signal?: AbortSignal) => post<EvaluateResponse>("evaluate", body, signal),
   finish: (body: FinishRequest, signal?: AbortSignal) => post<FinishResponse>("finish", body, signal),
+  // Saved interviews: planning and the report are prepared in the background and tied to this browser's cookie.
+  /** Saves the full setup and a pending planning job; resolves once it is durably saved. */
+  createInterview: (body: AnalyzeRequest, signal?: AbortSignal) =>
+    requestJson<InterviewEnvelope>("POST", "/api/interviews", body, signal),
+  /** This browser's most recent saved interview, or `{ interview: null }`. */
+  currentInterview: (signal?: AbortSignal) => requestJson<InterviewEnvelope>("GET", "/api/interviews/current", undefined, signal),
+  getInterview: (id: string, signal?: AbortSignal) =>
+    requestJson<InterviewEnvelope>("GET", `/api/interviews/${encodeURIComponent(id)}`, undefined, signal),
+  /** Saves the transcript and a pending evaluation job; resolves once durably saved. */
+  finishInterview: (id: string, transcript: TranscriptTurn[], signal?: AbortSignal) =>
+    requestJson<InterviewEnvelope>("POST", `/api/interviews/${encodeURIComponent(id)}/finish`, { transcript }, signal),
+  retryInterview: (id: string, job: "plan" | "evaluation", signal?: AbortSignal) =>
+    requestJson<InterviewEnvelope>("POST", `/api/interviews/${encodeURIComponent(id)}/retry`, { job }, signal),
   /** Voice input: a short-lived token for streaming the mic straight to Deepgram. */
   sttToken: (signal?: AbortSignal) => postTo<SttTokenResponse>("/api/stt/token", {}, signal),
   /** Cloud voice: one sentence in, base64 MP3 out. */
