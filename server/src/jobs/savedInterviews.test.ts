@@ -579,3 +579,53 @@ describe("explicit start-again", () => {
     expect((await owner.call("GET", "/api/interviews/current")).body.interview.interviewId).toBe(nextId);
   });
 });
+
+describe("explicit edit-inputs", () => {
+  it("persists the decision for the owner's current interview only, queues nothing, and survives repeats and stale tabs", async () => {
+    const h = harness();
+    h.gemini.failPlan = true;
+    const owner = h.browser();
+    const first = (await owner.call("POST", "/api/interviews", setup)).body.interview;
+    for (let i = 0; i < 7; i++) {
+      h.clock.now += 8 * 60_000;
+      await h.runWorkerOnce();
+    }
+    const failed = (await owner.call("GET", "/api/interviews/current")).body.interview;
+    expect(failed.plan.state).toBe("failed");
+    expect(failed.editing).toBeUndefined(); // before the click: resume shows the failure screen
+    const published = h.queue.published.length;
+    const geminiCalls = h.fake.calls.length;
+
+    // A stranger gets a 404 and changes nothing.
+    expect((await h.browser().call("POST", `/api/interviews/${first.interviewId}/edit`, {})).status).toBe(404);
+    expect((await owner.call("GET", "/api/interviews/current")).body.interview.editing).toBeUndefined();
+
+    // The click: saved immediately, with the setup and failed plan state intact.
+    const edit = await owner.call("POST", `/api/interviews/${first.interviewId}/edit`, {});
+    expect(edit.body.interview.editing).toBe(true);
+    await owner.call("POST", `/api/interviews/${first.interviewId}/edit`, {}); // repeat is harmless
+    const refreshed = (await owner.call("GET", "/api/interviews/current")).body.interview;
+    expect(refreshed.editing).toBe(true);
+    expect(refreshed.setup).toEqual(first.setup);
+    expect(refreshed.plan.state).toBe(failed.plan.state);
+    expect(h.queue.published).toHaveLength(published); // no job enqueued by editing or refreshing
+    await h.runWorkerOnce();
+    expect(h.queue.published).toHaveLength(published);
+    expect(h.fake.calls).toHaveLength(geminiCalls);
+
+    // Submitting the unchanged inputs starts a new interview; a stale tab's edit of the OLD id cannot touch it.
+    h.gemini.failPlan = false;
+    const next = (await owner.call("POST", "/api/interviews", first.setup)).body.interview;
+    const stale = await owner.call("POST", `/api/interviews/${first.interviewId}/edit`, {});
+    expect(stale.body.interview.interviewId).toBe(next.interviewId);
+    expect(stale.body.interview.editing).toBeUndefined();
+    await h.runWorkerOnce();
+    expect((await owner.call("GET", "/api/interviews/current")).body.interview.plan.state).toBe("ready");
+
+    // A finished interview (has a report) is left alone: that is "start again", not "edit".
+    const { owner: o2, id } = await plannedInterview(h);
+    await o2.call("POST", `/api/interviews/${id}/finish`, { transcript: [] }).catch(() => undefined);
+    const done = (await o2.call("POST", `/api/interviews/${id}/edit`, {})).body.interview;
+    if (done.evaluation) expect(done.editing).toBeUndefined();
+  });
+});

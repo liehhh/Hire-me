@@ -438,6 +438,8 @@ export interface InterviewView {
   /** Present once the interview has ended. */
   evaluation?: JobView;
   report?: InterviewReport;
+  /** The person chose "Edit inputs" for this interview: resume shows the populated setup form, not its failure/prep screen. */
+  editing?: boolean;
 }
 
 export interface InterviewEnvelope {

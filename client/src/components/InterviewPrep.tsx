@@ -8,11 +8,13 @@ interface InterviewPrepProps {
   analysis: AnalyzeResponse;
   onStart: () => void;
   onBack: () => void;
+  /** Why "Edit inputs" could not be saved. */
+  error?: string | null;
 }
 
 export const humanize = (s: string) => s.replace(/_/g, " ").replace(/^\w/, (c) => c.toUpperCase());
 
-export function InterviewPrep({ analysis, onStart, onBack }: InterviewPrepProps) {
+export function InterviewPrep({ analysis, onStart, onBack, error = null }: InterviewPrepProps) {
   const { jobProfile: job, candidateProfile: cv, interviewBlueprint: plan } = analysis;
 
   const handleStart = () => {
@@ -27,6 +29,11 @@ export function InterviewPrep({ analysis, onStart, onBack }: InterviewPrepProps)
       <button onClick={onBack} className="flex items-center gap-1.5 text-[15px] font-medium text-accent hover:underline">
         <ArrowLeft className="h-4 w-4" /> Edit inputs
       </button>
+      {error && (
+        <p role="alert" className="mt-3 text-[15px] text-red-600">
+          {error}
+        </p>
+      )}
 
       <section className="pb-20 pt-20 sm:pt-28">
         <p className="eyebrow animate-rise">

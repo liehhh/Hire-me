@@ -57,7 +57,8 @@ export default function App() {
 
   const planPending = iv?.plan.state === "pending";
   const evaluationPending = iv?.evaluation?.state === "pending";
-  const waiting = loaded && local !== "setup" && !savingEnd && (planPending || evaluationPending);
+  const editing = Boolean(iv?.editing);
+  const waiting = loaded && local !== "setup" && !editing && !savingEnd && (planPending || evaluationPending);
   const interviewId = iv?.interviewId;
 
   // Poll the saved state while the worker is busy. It stops by itself: the server reports "failed" once a job
@@ -88,8 +89,8 @@ export default function App() {
   const analysis = iv?.analysis;
   const evaluating = Boolean(iv?.evaluation);
   useEffect(() => {
-    if (analysis && !evaluating && local === "auto") prefetchStart(analysis);
-  }, [analysis, evaluating, local]);
+    if (analysis && !evaluating && local === "auto" && !editing) prefetchStart(analysis);
+  }, [analysis, evaluating, local, editing]);
 
   const finishingRef = useRef(false);
   const saveEnd = async (transcript: TranscriptTurn[]) => {
@@ -122,6 +123,25 @@ export default function App() {
   };
 
   const startOver = () => show(iv, "setup");
+
+  // "Edit inputs": the choice is saved first, so a refresh reopens the populated form instead of the failure/prep
+  // screen. The screen only changes once the server confirms; a failure is shown and can be retried.
+  const [editBusy, setEditBusy] = useState(false);
+  const editInputs = async () => {
+    if (!iv || editBusy) return;
+    setEditBusy(true);
+    setActionError(null);
+    try {
+      const { interview } = await interviewApi.editInterview(iv.interviewId);
+      resumeAbort.current?.abort(); // an older resume response must not overwrite this decision
+      setLoaded(true);
+      show(interview, interview?.editing ? "setup" : "auto");
+    } catch (err) {
+      setActionError(err instanceof ApiRequestError ? err.message : "Could not open your inputs. Check your connection and try again.");
+    } finally {
+      setEditBusy(false);
+    }
+  };
 
   // "Start another interview" on the report: clear the server's "latest" first, so a refresh stays on fresh setup.
   // Only after the server confirms does the screen change; a failure is shown on the report instead.
@@ -167,7 +187,7 @@ export default function App() {
         }
       />
     );
-  } else if (local === "setup" || !iv) {
+  } else if (local === "setup" || editing || !iv) {
     screen = <SetupForm initial={iv?.setup} onSaved={(interview) => show(interview)} />;
   } else if (local === "call" && iv.analysis) {
     screen = <CallRoom analysis={iv.analysis} onEnd={(_sessionId, transcript) => void saveEnd(transcript)} />;
@@ -213,7 +233,7 @@ export default function App() {
         canRetry={iv.plan.retryable !== false}
         error={actionError}
         onRetry={() => void retry("plan")}
-        onStartOver={startOver}
+        onStartOver={() => void editInputs()}
         startOverLabel="Edit inputs"
       />
     );
@@ -230,17 +250,22 @@ export default function App() {
             <p className="mt-3 max-w-xl text-[15px] text-mute">
               Your setup is saved. You can close this tab — open this page again in this browser and your plan will be here.
             </p>
+            {actionError && (
+              <p role="alert" className="mt-4 text-[15px] text-red-600">
+                {actionError}
+              </p>
+            )}
           </>
         }
         actions={
-          <button onClick={startOver} className="btn-quiet !px-8 !py-4 !text-[17px]">
+          <button onClick={() => void editInputs()} disabled={editBusy} className="btn-quiet !px-8 !py-4 !text-[17px]">
             Edit inputs
           </button>
         }
       />
     );
   } else {
-    screen = <InterviewPrep analysis={iv.analysis} onBack={startOver} onStart={() => setLocal("call")} />;
+    screen = <InterviewPrep analysis={iv.analysis} onBack={() => void editInputs()} error={actionError} onStart={() => setLocal("call")} />;
   }
 
   return <main className="min-h-dvh">{screen}</main>;

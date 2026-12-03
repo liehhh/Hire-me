@@ -44,6 +44,8 @@ export interface InterviewItem {
   sessionId?: string;
   evaluation?: JobRec;
   report?: InterviewReport;
+  /** Set by the explicit "Edit inputs" action; a new submission creates a new interview, so it never needs clearing. */
+  editing?: boolean;
   expiresAt: number;
 }
 
@@ -114,6 +116,7 @@ export function viewOf(item: InterviewItem, now: number): InterviewView {
     analysis: plan.state === "ready" ? item.analysis : undefined,
     evaluation: item.evaluation && jobView(item.evaluation, now),
     report: item.evaluation?.state === "ready" ? item.report : undefined,
+    editing: item.editing ? true : undefined,
   });
 }
 
@@ -308,6 +311,22 @@ export class InterviewStore {
       const { latest: _cleared, ...rest } = user;
       await this.write([{ item: rest, expected: user.v }]);
     });
+  }
+
+  /**
+   * The explicit "Edit inputs": resume should open the populated setup form for `interviewId`. Only the owner's current
+   * interview is changed (a stale tab gets the real current one back, untouched); an interview with a report is left
+   * alone (that is "start again"). Repeating it is a no-op. Nothing is queued and no job state changes.
+   * Returns the owner's current interview after the call (undefined when there is none), or "missing" if `interviewId` is not theirs.
+   */
+  async markEditing(ownerHash: string, interviewId: string): Promise<InterviewItem | undefined | "missing"> {
+    if (!(await this.getOwned(interviewId, ownerHash))) return "missing";
+    const user = await this.get<UserItem>(`U#${ownerHash}`);
+    if (user?.latest !== interviewId) return this.latestFor(ownerHash);
+    const out = await this.mutate(interviewId, (item) =>
+      item.editing || item.evaluation ? { result: undefined } : { item: { ...item, editing: true }, result: undefined }
+    );
+    return out?.item;
   }
 
   /** Starts the evaluation job once the transcript is saved. Idempotent: an existing evaluation is left as it is. */

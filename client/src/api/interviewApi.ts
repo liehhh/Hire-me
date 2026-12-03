@@ -96,6 +96,9 @@ export const interviewApi = {
   /** "Start again": stops this interview being the one a refresh resumes. Idempotent; the saved report is kept. */
   resetInterview: (id: string, signal?: AbortSignal) =>
     requestJson<InterviewEnvelope>("POST", `/api/interviews/${encodeURIComponent(id)}/reset`, {}, signal),
+  /** "Edit inputs": makes a refresh reopen the populated setup form. Idempotent; returns the server's current interview. */
+  editInterview: (id: string, signal?: AbortSignal) =>
+    requestJson<InterviewEnvelope>("POST", `/api/interviews/${encodeURIComponent(id)}/edit`, {}, signal),
   retryInterview: (id: string, job: "plan" | "evaluation", signal?: AbortSignal) =>
     requestJson<InterviewEnvelope>("POST", `/api/interviews/${encodeURIComponent(id)}/retry`, { job }, signal),
   /** Voice input: a short-lived token for streaming the mic straight to Deepgram. */

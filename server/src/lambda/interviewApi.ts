@@ -143,6 +143,13 @@ export function createInterviewApi(opts: InterviewApiOptions) {
         return reply(200, null);
       }
 
+      // POST /api/interviews/:id/edit: "Edit inputs" — resume opens the populated setup form. Queues nothing.
+      if (segments[1] === "edit") {
+        const out = await interviews.markEditing(ownerHash!, id);
+        if (out === "missing") throw notFound();
+        return reply(200, out ? view(out) : null);
+      }
+
       // POST /api/interviews/:id/retry
       if (segments[1] === "retry") {
         const { job: unit } = retryInterviewRequestSchema.parse(body());
