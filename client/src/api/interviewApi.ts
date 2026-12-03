@@ -93,6 +93,9 @@ export const interviewApi = {
   /** Saves the transcript and a pending evaluation job; resolves once durably saved. */
   finishInterview: (id: string, transcript: TranscriptTurn[], signal?: AbortSignal) =>
     requestJson<InterviewEnvelope>("POST", `/api/interviews/${encodeURIComponent(id)}/finish`, { transcript }, signal),
+  /** "Start again": stops this interview being the one a refresh resumes. Idempotent; the saved report is kept. */
+  resetInterview: (id: string, signal?: AbortSignal) =>
+    requestJson<InterviewEnvelope>("POST", `/api/interviews/${encodeURIComponent(id)}/reset`, {}, signal),
   retryInterview: (id: string, job: "plan" | "evaluation", signal?: AbortSignal) =>
     requestJson<InterviewEnvelope>("POST", `/api/interviews/${encodeURIComponent(id)}/retry`, { job }, signal),
   /** Voice input: a short-lived token for streaming the mic straight to Deepgram. */

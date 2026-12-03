@@ -137,6 +137,12 @@ export function createInterviewApi(opts: InterviewApiOptions) {
       // POST /api/interviews/:id/finish
       if (segments[1] === "finish") return reply(200, await finish(id, ownerHash!, body()));
 
+      // POST /api/interviews/:id/reset: "start again" — this interview stops being the one a refresh resumes.
+      if (segments[1] === "reset") {
+        await interviews.clearLatest(ownerHash!, id); // scoped to `id`; a stranger's or stale id changes nothing
+        return reply(200, null);
+      }
+
       // POST /api/interviews/:id/retry
       if (segments[1] === "retry") {
         const { job: unit } = retryInterviewRequestSchema.parse(body());

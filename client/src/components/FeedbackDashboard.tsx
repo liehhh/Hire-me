@@ -7,6 +7,9 @@ import type { EvidenceBasedFinding, InterviewReport, Recommendation } from "../t
 interface FeedbackDashboardProps {
   report: InterviewReport;
   onRestart: () => void;
+  restarting?: boolean;
+  /** Why the last restart failed; the report stays on screen. */
+  error?: string | null;
 }
 
 const RECOMMENDATION: Record<Recommendation, { label: string; dot: string }> = {
@@ -25,7 +28,7 @@ function scoreColor(score: number) {
 
 const pct = (n: number) => `${Math.round(n * 100)}%`;
 
-export function FeedbackDashboard({ report, onRestart }: FeedbackDashboardProps) {
+export function FeedbackDashboard({ report, onRestart, restarting = false, error = null }: FeedbackDashboardProps) {
   const [expandedId, setExpandedId] = useState<string | null>(null);
   const rec = RECOMMENDATION[report.recommendation];
   const stats = report.interviewStats;
@@ -171,10 +174,15 @@ export function FeedbackDashboard({ report, onRestart }: FeedbackDashboardProps)
       )}
 
       <div className="pt-24">
-        <button onClick={onRestart} className="btn-primary !px-10 !py-5 !text-xl">
+        <button onClick={onRestart} disabled={restarting} className="btn-primary !px-10 !py-5 !text-xl">
           <RotateCcw className="h-5 w-5" />
           Start another interview
         </button>
+        {error && (
+          <p role="alert" className="mt-4 text-[15px] text-red-600">
+            {error}
+          </p>
+        )}
       </div>
     </div>
   );

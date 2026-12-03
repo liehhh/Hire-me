@@ -41,17 +41,18 @@ export default function App() {
     setLocal(next);
   }, []);
 
-  // Returning visit: pick up this browser's latest saved interview.
+  // Returning visit: pick up this browser's latest saved interview. Aborted by a successful start-again, so a
+  // slow resume response cannot send the person back to the report they just left.
+  const resumeAbort = useRef<AbortController | null>(null);
   useEffect(() => {
-    let cancelled = false;
+    const ctl = new AbortController();
+    resumeAbort.current = ctl;
     interviewApi
-      .currentInterview()
-      .then(({ interview }) => !cancelled && setIv(interview))
+      .currentInterview(ctl.signal)
+      .then(({ interview }) => !ctl.signal.aborted && setIv(interview))
       .catch(() => undefined) // offline or server down: start with the setup form
-      .finally(() => !cancelled && setLoaded(true));
-    return () => {
-      cancelled = true;
-    };
+      .finally(() => !ctl.signal.aborted && setLoaded(true));
+    return () => ctl.abort();
   }, []);
 
   const planPending = iv?.plan.state === "pending";
@@ -122,6 +123,25 @@ export default function App() {
 
   const startOver = () => show(iv, "setup");
 
+  // "Start another interview" on the report: clear the server's "latest" first, so a refresh stays on fresh setup.
+  // Only after the server confirms does the screen change; a failure is shown on the report instead.
+  const [restarting, setRestarting] = useState(false);
+  const startAgain = async () => {
+    if (!iv || restarting) return;
+    setRestarting(true);
+    setActionError(null);
+    try {
+      await interviewApi.resetInterview(iv.interviewId);
+      resumeAbort.current?.abort();
+      setLoaded(true);
+      show(null);
+    } catch (err) {
+      setActionError(err instanceof ApiRequestError ? err.message : "Could not start a new interview. Check your connection and try again.");
+    } finally {
+      setRestarting(false);
+    }
+  };
+
   // ---- which screen -------------------------------------------------------
   let screen: React.ReactNode;
 
@@ -153,7 +173,7 @@ export default function App() {
     screen = <CallRoom analysis={iv.analysis} onEnd={(_sessionId, transcript) => void saveEnd(transcript)} />;
   } else if (iv.evaluation) {
     if (iv.evaluation.state === "ready" && iv.report) {
-      screen = <FeedbackDashboard report={iv.report} onRestart={startOver} />;
+      screen = <FeedbackDashboard report={iv.report} onRestart={() => void startAgain()} restarting={restarting} error={actionError} />;
     } else if (iv.evaluation.state === "failed") {
       screen = (
         <FailedScreen

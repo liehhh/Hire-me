@@ -50,7 +50,8 @@ export interface InterviewItem {
 interface UserItem {
   pk: string;
   v: number;
-  latest: string;
+  /** The interview "resume" opens. Absent after an explicit start-again, until the next interview is created. */
+  latest?: string;
   ids: string[];
   expiresAt: number;
 }
@@ -171,7 +172,7 @@ export class InterviewStore {
 
   async latestFor(ownerHash: string): Promise<InterviewItem | undefined> {
     const user = await this.get<UserItem>(`U#${ownerHash}`);
-    return user ? this.getOwned(user.latest, ownerHash) : undefined;
+    return user?.latest ? this.getOwned(user.latest, ownerHash) : undefined;
   }
 
   // ---- outbox -------------------------------------------------------------
@@ -293,6 +294,20 @@ export class InterviewStore {
       return { item, result: undefined };
     });
     await this.outboxRemove(entryOf(job));
+  }
+
+  /**
+   * The explicit "start again": stops `interviewId` from being this owner's resumable interview. Compare-and-set on
+   * the user index, so it only clears when that interview is still the latest (a stale tab cannot clear a newer
+   * one) and repeating it is a no-op. The interview, its report and the anonymous identity are untouched; nothing is queued.
+   */
+  async clearLatest(ownerHash: string, interviewId: string): Promise<void> {
+    await this.retrying(async () => {
+      const user = await this.get<UserItem>(`U#${ownerHash}`);
+      if (!user || user.latest !== interviewId) return;
+      const { latest: _cleared, ...rest } = user;
+      await this.write([{ item: rest, expected: user.v }]);
+    });
   }
 
   /** Starts the evaluation job once the transcript is saved. Idempotent: an existing evaluation is left as it is. */

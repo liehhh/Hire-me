@@ -543,3 +543,39 @@ describe("cookie persistence and record lifetime", () => {
     expect((await owner.call("GET", "/api/interviews/current")).body.interview).not.toBeNull();
   });
 });
+
+describe("explicit start-again", () => {
+  it("clears 'current' for the owner only, scoped to the id, idempotently, keeping the report, cookie and queue untouched", async () => {
+    const h = harness();
+    const { owner, id } = await plannedInterview(h);
+    await h.runWorkerOnce();
+    const before = await owner.call("GET", "/api/interviews/current");
+    expect(before.body.interview.interviewId).toBe(id);
+    const cookie = owner.jar.cookie;
+
+    // A stranger (or a wrong id) cannot clear it.
+    expect((await h.browser().call("POST", `/api/interviews/${id}/reset`, {})).status).toBe(404);
+    const other = h.browser();
+    await other.call("POST", "/api/interviews", setup);
+    expect((await other.call("POST", `/api/interviews/${id}/reset`, {})).status).toBe(200); // no effect on the owner's index
+    expect((await owner.call("GET", "/api/interviews/current")).body.interview.interviewId).toBe(id);
+    await owner.call("POST", "/api/interviews/someone-elses-id/reset", {});
+    expect((await owner.call("GET", "/api/interviews/current")).body.interview.interviewId).toBe(id);
+
+    const published = h.queue.published.length;
+
+    // Reset: refresh (a new GET) now finds nothing; repeating is harmless; the report is still readable by id.
+    expect((await owner.call("POST", `/api/interviews/${id}/reset`, {})).body).toEqual({ interview: null });
+    expect((await owner.call("POST", `/api/interviews/${id}/reset`, {})).status).toBe(200);
+    expect((await owner.call("GET", "/api/interviews/current")).body.interview).toBeNull();
+    expect((await owner.call("GET", `/api/interviews/${id}`)).body.interview.interviewId).toBe(id);
+    expect(owner.jar.cookie).toBe(cookie);
+    expect(h.queue.published).toHaveLength(published); // nothing enqueued
+
+    // A new submission becomes current again; a stale tab's reset of the OLD id cannot clear it.
+    const next = await owner.call("POST", "/api/interviews", setup);
+    const nextId = next.body.interview.interviewId as string;
+    await owner.call("POST", `/api/interviews/${id}/reset`, {});
+    expect((await owner.call("GET", "/api/interviews/current")).body.interview.interviewId).toBe(nextId);
+  });
+});
