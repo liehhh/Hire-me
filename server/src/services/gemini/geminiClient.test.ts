@@ -60,6 +60,16 @@ describe("generateStructured", () => {
     expect(generateContent).toHaveBeenCalledTimes(3);
   });
 
+  it("raises the token budget after a truncated answer instead of repeating the same request, up to a ceiling", async () => {
+    generateContent.mockResolvedValue(ok('{"ok":tr', "MAX_TOKENS"));
+    const p = generateStructured({ ...request, maxOutputTokens: 8_192 });
+    const assertion = expect(p).rejects.toMatchObject({ code: "GEMINI_INVALID_OUTPUT" });
+    await vi.advanceTimersByTimeAsync(10_000);
+    await assertion;
+    const budgets = generateContent.mock.calls.map((c) => c[0].config.maxOutputTokens);
+    expect(budgets).toEqual([8_192, 16_384]); // doubled once, then stops: the ceiling was already reached
+  });
+
   it("rejects schema-invalid output", async () => {
     generateContent.mockResolvedValueOnce(ok('{"ok":"yes"}')).mockResolvedValueOnce(ok('{"ok":false}'));
     const p = generateStructured(request);

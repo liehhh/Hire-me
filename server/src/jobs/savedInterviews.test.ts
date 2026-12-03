@@ -82,9 +82,9 @@ function harness() {
   };
   const clock = { now: 1_800_000_000_000 };
   const queue = fakeBroker();
-  const gemini = { failPlan: false, failReport: false };
+  const gemini = { failPlan: false, failReport: false, badOutput: false };
   const fake = fakeGenerate({
-    job_analysis: () => (gemini.failPlan ? new AppError("GEMINI_UNAVAILABLE", "overloaded", 503, true) : jobOutput()),
+    job_analysis: () => (gemini.badOutput ? new AppError("GEMINI_INVALID_OUTPUT", "malformed", 502, true) : gemini.failPlan ? new AppError("GEMINI_UNAVAILABLE", "overloaded", 503, true) : jobOutput()),
     interview_blueprint: blueprintOutput(),
     first_question: { openingText: "Hi, I'm Maya.", question: questionDraft() },
     live_turn: () => liveTurnOutput(),
@@ -627,5 +627,22 @@ describe("explicit edit-inputs", () => {
     await o2.call("POST", `/api/interviews/${id}/finish`, { transcript: [] }).catch(() => undefined);
     const done = (await o2.call("POST", `/api/interviews/${id}/edit`, {})).body.interview;
     if (done.evaluation) expect(done.editing).toBeUndefined();
+  });
+});
+
+describe("deterministic bad output does not loop", () => {
+  it("gives up after two tries instead of the whole retry ladder", async () => {
+    const h = harness();
+    h.gemini.badOutput = true;
+    const owner = h.browser();
+    const id = (await owner.call("POST", "/api/interviews", setup)).body.interview.interviewId as string;
+    for (let i = 0; i < 6; i++) {
+      h.clock.now += 8 * 60_000;
+      await h.runWorkerOnce();
+    }
+    expect(h.fake.calls.filter((c) => c === "job_analysis")).toHaveLength(2);
+    const view = (await owner.call("GET", `/api/interviews/${id}`)).body.interview;
+    expect(view.plan.state).toBe("failed");
+    expect(await h.interviews.outboxEntries()).toEqual([]);
   });
 });

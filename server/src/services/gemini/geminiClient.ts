@@ -2,7 +2,7 @@ import { ApiError, GoogleGenAI, ThinkingLevel, type ThinkingConfig } from "@goog
 import type { z } from "zod";
 import { config, LIMITS } from "../../config.js";
 import { GeminiBudget, sleep } from "../rateLimiter.js";
-import { AppError, classifyGeminiError, isRetryable } from "./geminiErrors.js";
+import { AppError, OutputTruncatedError, classifyGeminiError, isRetryable } from "./geminiErrors.js";
 import { toGeminiSchema } from "./geminiSchemas.js";
 
 // The only place in the app that talks to Gemini. The API key lives in the
@@ -101,6 +101,9 @@ function tryEarly(early: EarlyFields, partial: string): boolean {
   return true;
 }
 
+/** Never ask for more than this when escalating after a truncated answer. */
+const TRUNCATION_BUDGET_CEILING = 16_384;
+
 /** Function signature the interview service depends on — swapped for a fake in tests. */
 export type GenerateStructured = <S extends z.ZodType>(req: StructuredRequest<S>) => Promise<z.output<S>>;
 
@@ -153,7 +156,8 @@ async function streamWithEarly(
 
 async function attempt<S extends z.ZodType>(
   req: StructuredRequest<S>,
-  model: string = config.geminiModel
+  model: string = config.geminiModel,
+  maxOutputTokens: number = req.maxOutputTokens
 ): Promise<z.output<S>> {
   const timeoutMs = req.timeoutMs ?? LIMITS.requestTimeoutMs;
   const timeout = new AbortController();
@@ -171,7 +175,7 @@ async function attempt<S extends z.ZodType>(
         systemInstruction: req.systemInstruction,
         responseMimeType: "application/json",
         responseJsonSchema: jsonSchemaFor(req.schema),
-        maxOutputTokens: req.maxOutputTokens,
+        maxOutputTokens,
         temperature: req.temperature ?? 0.4,
         thinkingConfig: thinkingConfigFor(model, req.thinking ?? "minimal"),
         abortSignal: signal,
@@ -189,7 +193,7 @@ async function attempt<S extends z.ZodType>(
     console.log(
       `[gemini] ${req.task} model=${model} ${Date.now() - started}ms in=${usage?.promptTokenCount ?? "?"} out=${
         usage?.candidatesTokenCount ?? "?"
-      }`
+      } thought=${usage?.thoughtsTokenCount ?? 0}`
     );
 
     if (response.promptFeedback?.blockReason) {
@@ -220,6 +224,7 @@ async function attempt<S extends z.ZodType>(
     } catch {
       const truncated = finishReason === "MAX_TOKENS" ? " (output hit the token limit)" : "";
       console.warn(`[gemini] ${req.task}: invalid JSON${truncated}`);
+      if (finishReason === "MAX_TOKENS") throw new OutputTruncatedError();
       throw new AppError("GEMINI_INVALID_OUTPUT", "The interviewer returned malformed output.", 502, true);
     }
 
@@ -262,6 +267,7 @@ async function attempt<S extends z.ZodType>(
  */
 export const generateStructured: GenerateStructured = async (req) => {
   let lastError: AppError | undefined;
+  let budget = req.maxOutputTokens;
   for (let i = 0; i <= LIMITS.maxRetries; i++) {
     try {
       // An overloaded primary model (503) often clears faster on another model.
@@ -269,11 +275,17 @@ export const generateStructured: GenerateStructured = async (req) => {
         lastError?.code === "GEMINI_UNAVAILABLE" &&
         config.geminiFallbackModel &&
         config.geminiFallbackModel !== config.geminiModel;
-      return await attempt(req, useFallback ? config.geminiFallbackModel : config.geminiModel);
+      return await attempt(req, useFallback ? config.geminiFallbackModel : config.geminiModel, budget);
     } catch (err) {
       const appErr = err instanceof AppError ? err : classifyGeminiError(err, config.geminiModel);
       lastError = appErr;
       if (!isRetryable(appErr) || i === LIMITS.maxRetries) throw appErr;
+      if (appErr instanceof OutputTruncatedError) {
+        // Same request, same cut-off: only a bigger budget can help, and only up to a ceiling.
+        if (budget >= TRUNCATION_BUDGET_CEILING) throw appErr;
+        budget = Math.min(budget * 2, TRUNCATION_BUDGET_CEILING);
+        console.warn(`[gemini] ${req.task}: output truncated, retrying with maxOutputTokens=${budget}`);
+      }
 
       const backoff = 1000 * 2 ** i + Math.floor(Math.random() * 400);
       const requested = appErr.retryAfterSeconds ? appErr.retryAfterSeconds * 1000 : 0;

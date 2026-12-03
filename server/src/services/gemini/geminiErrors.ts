@@ -15,6 +15,17 @@ export class AppError extends Error {
   }
 }
 
+/**
+ * The model ran out of output tokens mid-JSON. Retrying the identical request truncates identically, so the retry
+ * loop raises the budget instead (and stops once it has reached the ceiling).
+ */
+export class OutputTruncatedError extends AppError {
+  constructor() {
+    super("GEMINI_INVALID_OUTPUT", "The interviewer returned malformed output.", 502, true);
+    this.name = "OutputTruncatedError";
+  }
+}
+
 export const INTERVIEWER_UNAVAILABLE_MESSAGE =
   "The interviewer is temporarily unavailable. Your answer has been saved. Retry when ready.";
 

@@ -108,7 +108,9 @@ async function settleFailure(deps: WorkerDeps, claimed: Claimed, unit: JobUnit, 
   const now = (deps.now ?? Date.now)();
   const waitMs = (e.retryAfterSeconds ?? 0) * 1000;
   const longWait = waitMs > MAX_WAIT_MS;
-  const retry = e.retryable && attempts < LIMITS.jobMaxAttempts && !longWait;
+  // Malformed output is not an outage: asking again rarely changes it, so it gets one extra try, not the full ladder.
+  const maxTries = e.code === "GEMINI_INVALID_OUTPUT" ? Math.min(2, LIMITS.jobMaxAttempts) : LIMITS.jobMaxAttempts;
+  const retry = e.retryable && attempts < maxTries && !longWait;
   console.warn(`[jobs] ${job.jobId} attempt ${attempts}/${LIMITS.jobMaxAttempts} failed: ${e.code}${retry ? ", will retry" : ", giving up"}`);
 
   const backoff = LIMITS.jobBackoffMs[Math.min(attempts, LIMITS.jobBackoffMs.length) - 1] ?? 60_000;

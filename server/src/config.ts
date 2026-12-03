@@ -47,8 +47,11 @@ export const LIMITS = {
   minJobDescriptionCharacters: 50,
   /** Analysis + blueprint calls. */
   maxOutputTokens: 1_500,
-  /** Profile analysis is denser than a live turn. */
-  analysisMaxOutputTokens: 3_000,
+  /**
+   * Profile analysis is denser than a live turn. Gemini counts its internal "thinking" tokens against this limit, so a
+   * tight value truncates the JSON mid-answer on long inputs (logged as "output hit the token limit") and forces a retry.
+   */
+  analysisMaxOutputTokens: intEnv("ANALYSIS_MAX_OUTPUT_TOKENS", 8_192),
   /** Per-turn JSON (evaluation + next question). The spoken part is capped separately. */
   liveTurnMaxOutputTokens: 1_200,
   /** The spoken reply alone (summary, acknowledgement, next question and its answer key); kept small so it comes back fast. */

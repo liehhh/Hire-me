@@ -1,3 +1,4 @@
+import { condenseInput } from "./condense.js";
 import { createHash, randomUUID } from "node:crypto";
 import type { z } from "zod";
 import type {
@@ -175,32 +176,41 @@ export class InterviewService {
   }
 
   private async runAnalysis(input: AnalyzeInput): Promise<AnalyzeResponse> {
+    // Timing for the whole plan: which stage a slow plan spends its time in (per-call tokens are logged by the client).
+    const t0 = Date.now();
+    const since = () => Date.now() - t0;
+    const stages: Record<string, number> = {};
     // The CV is read against the job's skills, but the job description itself
     // is enough for that, so both analyses run side by side.
     const candidatePromise: Promise<CandidateProfile> = input.resumeText
       ? this.generate({
           task: "candidate_analysis",
-          ...candidateAnalysisPrompt({ resumeText: input.resumeText, jobDescription: input.jobDescription }),
+          ...candidateAnalysisPrompt({
+            resumeText: condenseInput(input.resumeText),
+            jobDescription: condenseInput(input.jobDescription, { dropBoilerplate: true }),
+          }),
           schema: candidateAnalysisOutputSchema,
           maxOutputTokens: LIMITS.analysisMaxOutputTokens,
           timeoutMs: ANALYSIS_TIMEOUT_MS,
-          thinking: "low",
+          thinking: "minimal", // extraction, not reasoning
           temperature: 0.1,
         }).then((profile) => ({ hasResume: true as const, ...profile }))
       : Promise.resolve(EMPTY_CANDIDATE);
+    candidatePromise.then(() => (stages.candidate = since()), () => undefined);
     // A rejected CV analysis must not surface as unhandled while the job analysis is still running.
     candidatePromise.catch(() => undefined);
 
     const job = await this.generate({
       task: "job_analysis",
-      ...jobAnalysisPrompt({ ...input }),
+      ...jobAnalysisPrompt({ ...input, jobDescription: condenseInput(input.jobDescription, { dropBoilerplate: true }) }),
       schema: jobAnalysisOutputSchema,
       maxOutputTokens: LIMITS.analysisMaxOutputTokens,
       timeoutMs: ANALYSIS_TIMEOUT_MS,
-      thinking: "low",
+      thinking: "minimal", // extraction, not reasoning
       temperature: 0.2,
     });
 
+    stages.job = since();
     if (job.confidence < 0.2 && job.requiredSkills.length === 0 && job.coreResponsibilities.length === 0) {
       throw new AppError(
         "VALIDATION_ERROR",
@@ -230,6 +240,10 @@ export class InterviewService {
       temperature: 0.3,
     });
     const blueprint = normalizeBlueprint(rawBlueprint, job, input.preferredLength);
+    console.log(
+      `[plan] jd=${input.jobDescription.length}ch cv=${input.resumeText?.length ?? 0}ch ` +
+        `job@${stages.job}ms candidate@${stages.candidate ?? "-"}ms blueprint@${since()}ms (cumulative)`
+    );
 
     const sessionId = randomUUID();
     const t = this.iso();

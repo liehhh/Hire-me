@@ -12,9 +12,13 @@ const clamp = (min: number, max: number) => (n: number) =>
   Number.isFinite(n) ? Math.min(max, Math.max(min, n)) : min;
 
 const text = (max: number) => z.string().transform((s) => s.trim().slice(0, max));
+// The cap is also stated in the field's description, so an exhaustive model stops at N items instead of writing 40
+// and being trimmed afterwards (output length is what costs latency). It must be a description, NOT `maxItems`:
+// Gemini rejects these schemas ("too many states for serving") once bounded arrays are nested this deeply.
 const list = (maxItems: number, maxLen = 400) =>
   z
     .array(z.string())
+    .describe(`At most ${maxItems} items, the most important first.`)
     .transform((a) => a.map((s) => s.trim().slice(0, maxLen)).filter(Boolean).slice(0, maxItems));
 const score05 = z.number().describe("0 (absent) to 5 (excellent)").transform(clamp(0, 5));
 const unit = z.number().describe("0..1").transform(clamp(0, 1));
@@ -103,12 +107,12 @@ export const jobAnalysisOutputSchema = z.object({
   jobFamily: z.enum(JOB_FAMILIES),
   seniority: z.enum(SENIORITIES),
   coreResponsibilities: list(12),
-  requiredSkills: z.array(skillRequirementSchema).transform((a) => a.slice(0, 16)),
-  preferredSkills: z.array(skillRequirementSchema).transform((a) => a.slice(0, 12)),
+  requiredSkills: z.array(skillRequirementSchema).describe("At most 16 items, the most important first.").transform((a) => a.slice(0, 16)),
+  preferredSkills: z.array(skillRequirementSchema).describe("At most 12 items, the most important first.").transform((a) => a.slice(0, 12)),
   toolsAndTechnologies: list(30, 60),
   businessContext: list(8),
   likelyCompetencies: list(10, 80),
-  likelyInterviewStages: z.array(stageSchema).transform((a) => a.slice(0, 10)),
+  likelyInterviewStages: z.array(stageSchema).describe("At most 10 items, the most important first.").transform((a) => a.slice(0, 10)),
   estimatedInterviewDurationMinutes: z.number().transform(clamp(10, 120)),
   confidence: unit,
   uncertainties: list(10),
@@ -117,45 +121,45 @@ export const jobAnalysisOutputSchema = z.object({
 // --- Candidate analysis -------------------------------------------------------
 
 export const candidateAnalysisOutputSchema = z.object({
-  claimedSkills: list(40, 60),
+  claimedSkills: list(30, 40),
   skillEvidence: z
     .array(
       z.object({
         skill: text(60),
         usageContext: z.enum(USAGE_CONTEXT),
         evidenceStatus: z.enum(EVIDENCE_STATUS),
-        cvEvidence: text(240),
+        cvEvidence: text(120),
       })
     )
-    .transform((a) => a.slice(0, 30)),
+    .describe("At most 15 items, the most important first.").transform((a) => a.slice(0, 15)),
   claimedExperience: z
     .array(
       z.object({
         role: text(100),
         organization: text(100),
         duration: text(60),
-        summary: text(300),
+        summary: text(200),
         technologies: list(15, 60),
         evidenceStatus: z.enum(EVIDENCE_STATUS),
       })
     )
-    .transform((a) => a.slice(0, 10)),
+    .describe("At most 5 items, the most important first.").transform((a) => a.slice(0, 5)),
   projects: z
     .array(
       z.object({
         name: text(100),
-        description: text(300),
+        description: text(160),
         technologies: list(15, 60),
         candidateRole: text(160),
         evidenceStatus: z.enum(EVIDENCE_STATUS),
       })
     )
-    .transform((a) => a.slice(0, 10)),
-  measurableAchievements: list(12),
+    .describe("At most 5 items, the most important first.").transform((a) => a.slice(0, 5)),
+  measurableAchievements: list(8, 200),
   industries: list(8, 60),
-  senioritySignals: list(10),
-  unclearClaims: list(10),
-  missingEvidenceForJobRequirements: list(12),
+  senioritySignals: list(6, 200),
+  unclearClaims: list(6, 200),
+  missingEvidenceForJobRequirements: list(8, 200),
 });
 
 // --- Blueprint ---------------------------------------------------------------
@@ -163,7 +167,7 @@ export const candidateAnalysisOutputSchema = z.object({
 export const blueprintOutputSchema = z.object({
   totalQuestions: z.number().transform((n) => Math.round(clamp(3, 40)(n))),
   estimatedDurationMinutes: z.number().transform(clamp(10, 120)),
-  stages: z.array(stageSchema).min(1).transform((a) => a.slice(0, 10)),
+  stages: z.array(stageSchema).min(1).describe("At most 10 items, the most important first.").transform((a) => a.slice(0, 10)),
   competencyWeights: z
     .array(
       z.object({
@@ -173,7 +177,7 @@ export const blueprintOutputSchema = z.object({
       })
     )
     .min(1)
-    .transform((a) => a.slice(0, 12)),
+    .describe("At most 12 items, the most important first.").transform((a) => a.slice(0, 12)),
   difficultyProfile: z.object({
     baseline: difficulty,
     maximum: difficulty,
@@ -188,7 +192,7 @@ export const blueprintOutputSchema = z.object({
         reason: text(240),
       })
     )
-    .transform((a) => a.slice(0, 12)),
+    .describe("At most 12 items, the most important first.").transform((a) => a.slice(0, 12)),
 });
 
 // --- Questions + live turns ----------------------------------------------------
