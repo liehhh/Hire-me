@@ -11,7 +11,7 @@ import {
   reportOutput,
 } from "../interview/testFixtures.js";
 import { createLambdaApp, type UrlEvent } from "../lambda/app.js";
-import { DynamoStore } from "../persistence/dynamoStore.js";
+import { DynamoStore, type DocClient } from "../persistence/dynamoStore.js";
 import { createMemoryDynamo } from "../persistence/memoryDynamo.js";
 import { AppError } from "../services/gemini/geminiErrors.js";
 import { BrokerError, type BrokerClient, type BrokerJob } from "./brokerClient.js";
@@ -67,7 +67,19 @@ const JD = "We are hiring a Junior Frontend Engineer with React and strong JavaS
 const setup = { jobDescription: JD, interviewMode: "mixed", preferredLength: "standard", companyName: "Acme" };
 
 function harness() {
-  const { client, items } = createMemoryDynamo();
+  const memory = createMemoryDynamo();
+  const items = memory.items;
+  /** Crash injection: `when` is checked against every DynamoDB call; the matching call throws before it is applied. */
+  const faults: { when?: (name: string, input: any) => boolean } = {};
+  const client: DocClient = {
+    send: (async (cmd: { constructor: { name: string }; input: any }) => {
+      if (faults.when?.(cmd.constructor.name, cmd.input)) {
+        faults.when = undefined;
+        throw new Error("simulated crash");
+      }
+      return memory.client.send(cmd as never);
+    }) as DocClient["send"],
+  };
   const clock = { now: 1_800_000_000_000 };
   const queue = fakeBroker();
   const gemini = { failPlan: false, failReport: false };
@@ -132,7 +144,7 @@ function harness() {
     );
   };
 
-  return { browser, queue, items, gemini, fake, clock, runWorkerOnce, interviews };
+  return { browser, queue, items, gemini, fake, clock, runWorkerOnce, interviews, faults };
 }
 
 /** Creates a plan and runs it to "ready"; returns the browser and view. */
@@ -360,5 +372,174 @@ describe("Gemini overload", () => {
     h.clock.now += 31 * 60_000;
     const view = (await owner.call("GET", `/api/interviews/${id}`)).body.interview;
     expect(view.plan).toMatchObject({ state: "failed", retryable: true });
+  });
+});
+
+// ---- crash boundary and duplicates --------------------------------------------
+
+/** A planned interview that has answered one question, ready to finish. */
+async function answeredInterview(h: ReturnType<typeof harness>) {
+  const { owner, id, view } = await plannedInterview(h);
+  const sessionId = view.analysis.sessionId as string;
+  const started = await owner.call("POST", "/api/interview/start", { sessionId });
+  await owner.call("POST", "/api/interview/respond", {
+    sessionId,
+    turnId: 1,
+    questionId: started.body.firstQuestion.id,
+    candidateTranscript: "My answer.",
+    completionReason: "manual",
+    elapsedSeconds: 10,
+  });
+  return { owner, id, sessionId };
+}
+
+const evalAcks = (h: ReturnType<typeof harness>) => h.queue.acked.filter((j) => j.startsWith("eval-"));
+const reports = (h: ReturnType<typeof harness>) => h.fake.calls.filter((c) => c === "final_report").length;
+const isTransaction = (name: string) => name === "TransactWriteCommand";
+const isInterviewPut = (name: string, input: any) => name === "PutCommand" && String(input.Item.pk).startsWith("I#");
+
+describe("evaluation crash boundary", () => {
+  it("crash after the transcript is saved but before the job is: finishing again completes it, once", async () => {
+    const h = harness();
+    const { owner, id } = await answeredInterview(h);
+
+    h.faults.when = isTransaction; // the job + outbox transaction never commits
+    expect((await owner.call("POST", `/api/interviews/${id}/finish`, { transcript: [] })).status).toBe(500);
+    expect(h.queue.published.filter((j: any) => j.type === "interview.evaluate")).toHaveLength(0);
+    expect((await owner.call("GET", `/api/interviews/${id}`)).body.interview.evaluation).toBeUndefined();
+
+    const again = await owner.call("POST", `/api/interviews/${id}/finish`, { transcript: [] }); // session already closed: idempotent
+    expect(again.body.interview.evaluation.state).toBe("pending");
+    await h.runWorkerOnce();
+    expect((await owner.call("GET", `/api/interviews/${id}`)).body.interview.evaluation.state).toBe("ready");
+    expect(reports(h)).toBe(1);
+  });
+
+  it("crash after the job is saved but before it is published: the outbox publishes it, even if the client never retries", async () => {
+    const h = harness();
+    const { owner, id } = await answeredInterview(h);
+
+    h.queue.state.mode = "down";
+    const finished = await owner.call("POST", `/api/interviews/${id}/finish`, { transcript: [] });
+    expect(finished.status).toBe(200); // the job is durable; the broker never confirmed
+    expect(await h.interviews.outboxEntries()).toHaveLength(1);
+
+    h.queue.state.mode = "ok";
+    await h.runWorkerOnce(); // sweep, claim, generate, save, ack
+    expect(evalAcks(h)).toEqual([`eval-${id}-1`]);
+    expect((await owner.call("GET", "/api/interviews/current")).body.interview.report).toBeDefined();
+    expect(await h.interviews.outboxEntries()).toEqual([]);
+  });
+
+  it("crash after publishing but before recording it: a duplicate message, one report", async () => {
+    const h = harness();
+    const { owner, id } = await answeredInterview(h);
+
+    h.faults.when = isInterviewPut; // markPublished's write is the only interview write after the publish
+    expect((await owner.call("POST", `/api/interviews/${id}/finish`, { transcript: [] })).status).toBe(200);
+    expect(h.queue.ready).toHaveLength(1);
+    expect(await h.interviews.outboxEntries()).toHaveLength(1); // still looks unpublished
+
+    await h.runWorkerOnce(); // sweep publishes a second copy; both copies are drained
+    expect(evalAcks(h)).toEqual([`eval-${id}-1`, `eval-${id}-1`]);
+    expect(reports(h)).toBe(1);
+  });
+
+  it("worker dies after the report was generated but before the result was saved: the retry reuses the saved report", async () => {
+    const h = harness();
+    const { owner, id } = await answeredInterview(h);
+    await owner.call("POST", `/api/interviews/${id}/finish`, { transcript: [] });
+
+    let interviewWrites = 0; // 1st = taking the job, 2nd = saving the result
+    h.faults.when = (name, input) => isInterviewPut(name, input) && ++interviewWrites === 2;
+    await h.runWorkerOnce();
+    expect((await owner.call("GET", `/api/interviews/${id}`)).body.interview.evaluation.state).toBe("pending");
+    expect(reports(h)).toBe(1);
+
+    h.clock.now += 8 * 60_000; // backoff elapsed
+    await h.runWorkerOnce();
+    expect((await owner.call("GET", `/api/interviews/${id}`)).body.interview.evaluation.state).toBe("ready");
+    expect(reports(h)).toBe(1); // the session saved the report before the crash; nothing was regenerated
+  });
+
+  it("a crashed attempt's lock blocks duplicates until it expires, then the redelivery finishes the job", async () => {
+    const h = harness();
+    const { owner, id } = await answeredInterview(h);
+    await owner.call("POST", `/api/interviews/${id}/finish`, { transcript: [] });
+    const message = h.queue.ready[0]!;
+    await h.interviews.mutate(id, (it) => {
+      it.evaluation!.attempts = 1; // an attempt took the job, then the process died
+      it.evaluation!.runningUntil = h.clock.now + 6 * 60_000;
+      return { item: it, result: undefined };
+    });
+
+    await h.runWorkerOnce();
+    expect(reports(h)).toBe(0);
+    expect(evalAcks(h)).toEqual([]); // left alone: the owner of the lock may still be working
+
+    h.clock.now += 7 * 60_000;
+    h.queue.redeliverLeased();
+    await h.runWorkerOnce();
+    expect(h.queue.acked).toContain(`eval-${id}-1`);
+    expect(reports(h)).toBe(1);
+    expect(message.job.jobId).toBe(`eval-${id}-1`);
+  });
+});
+
+describe("concurrent duplicate jobs", () => {
+  it("two workers holding copies of one job at once generate one report", async () => {
+    const h = harness();
+    const { owner, id } = await answeredInterview(h);
+    await owner.call("POST", `/api/interviews/${id}/finish`, { transcript: [] });
+    h.queue.redeliver({ job: h.queue.ready[0]!.job, messageId: "copy" });
+
+    await Promise.all([h.runWorkerOnce(), h.runWorkerOnce()]);
+    expect(reports(h)).toBe(1);
+    expect((await owner.call("GET", `/api/interviews/${id}`)).body.interview.evaluation.state).toBe("ready");
+
+    h.queue.redeliverLeased(); // the loser's lease expires; its redelivery only needs acknowledging
+    await h.runWorkerOnce();
+    expect(reports(h)).toBe(1);
+    expect(h.queue.acked.filter((j) => j === `eval-${id}-1`)).toHaveLength(2);
+  });
+
+  it("two plan copies at once plan once", async () => {
+    const h = harness();
+    const created = await h.browser().call("POST", "/api/interviews", setup);
+    const id = created.body.interview.interviewId as string;
+    h.queue.redeliver({ job: h.queue.ready[0]!.job, messageId: "copy" });
+    await Promise.all([h.runWorkerOnce(), h.runWorkerOnce()]);
+    expect(h.fake.calls.filter((c) => c === "job_analysis")).toHaveLength(1);
+    expect((await h.interviews.getAny(id))!.plan.state).toBe("ready");
+  });
+});
+
+describe("cookie persistence and record lifetime", () => {
+  it("issues a persistent cookie, and a returning read renews the records instead of letting them lapse", async () => {
+    const h = harness();
+    const owner = h.browser();
+    await owner.call("POST", "/api/interviews", setup);
+    expect(owner.jar.lastSetCookie).toContain("Max-Age=34560000");
+    await h.runWorkerOnce();
+
+    const day = 24 * 60 * 60_000;
+    const recordKeys = () => [...h.items.keys()].filter((k) => /^[ISU]#/.test(k));
+    const ttl = (k: string) => (h.items.get(k)!.expiresAt as number) * 1000 - h.clock.now;
+    expect(recordKeys()).toHaveLength(3);
+
+    h.clock.now += 1 * day; // an early visit changes nothing (no write on every poll)
+    const before = recordKeys().map((k) => h.items.get(k)!.v);
+    await owner.call("GET", "/api/interviews/current");
+    expect(recordKeys().map((k) => h.items.get(k)!.v)).toEqual(before);
+
+    h.clock.now += 26 * day; // day 27: under 5 days of the 30 left -> renewed
+    expect((await owner.call("GET", "/api/interviews/current")).body.interview.plan.state).toBe("ready");
+    for (const k of recordKeys()) expect(ttl(k)).toBeGreaterThan(29 * day);
+    const user = recordKeys().find((k) => k.startsWith("U#"))!;
+    expect(ttl(user)).toBeGreaterThan(89 * day);
+
+    // Still readable another 26 days on: the original 30 days would have been long gone.
+    h.clock.now += 26 * day;
+    expect((await owner.call("GET", "/api/interviews/current")).body.interview).not.toBeNull();
   });
 });

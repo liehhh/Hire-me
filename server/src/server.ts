@@ -1,10 +1,9 @@
 import express from "express";
 import cors from "cors";
 import { config, LIMITS } from "./config.js";
-import { InterviewService } from "./interview/interviewService.js";
-import { SessionStore } from "./interview/session.js";
-import { errorHandler, interviewRouter } from "./routes/interview.js";
-import { generateStructured, verifyGeminiModel } from "./services/gemini/geminiClient.js";
+import { mountSavedInterviewApi } from "./devApi.js";
+import { errorHandler } from "./routes/interview.js";
+import { verifyGeminiModel } from "./services/gemini/geminiClient.js";
 import { ipRateLimit } from "./services/rateLimiter.js";
 import { createDeepgramSynthesizer, speak } from "./services/tts/ttsService.js";
 import { createDeepgramTokenIssuer, issueSttToken } from "./services/stt/sttService.js";
@@ -39,18 +38,18 @@ async function main() {
 
   const app = express();
   app.set("trust proxy", "loopback");
-  app.use(cors({ origin: config.clientOrigin }));
-  app.use(express.json({ limit: "512kb" }));
+  // credentials: the anonymous-session cookie rides on these cross-origin calls.
+  app.use(cors({ origin: config.clientOrigin, credentials: true }));
 
   app.get("/api/health", (_req, res) => {
     res.json({ ok: true, model: config.geminiModel, modelStatus, modelStatusMessage });
   });
 
-  const store = new SessionStore();
-  store.startSweeper();
-  const service = new InterviewService(generateStructured, store);
+  // Same handler as the Lambda: /api/interview/* (as before) and /api/interviews/* (saved interviews).
+  mountSavedInterviewApi(app);
+  // The remaining routes read JSON bodies.
+  app.use(express.json({ limit: "512kb" }));
 
-  app.use("/api/interview", ipRateLimit(LIMITS.httpRequestsPerMinutePerIp), interviewRouter(service));
   // The interviewer's voice (needs DEEPGRAM_API_KEY).
   if (config.ttsEnabled && config.deepgramApiKey) {
     const synthesize = createDeepgramSynthesizer({ apiKey: config.deepgramApiKey, model: config.deepgramModel });

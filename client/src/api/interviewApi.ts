@@ -21,7 +21,8 @@ import type {
 // Thin typed client for the InterviewerAI backend. The browser only ever
 // talks to our server; Gemini and its API key stay server-side.
 
-const SERVER_URL = process.env.NEXT_PUBLIC_SERVER_URL ?? "http://localhost:4001";
+// Empty or "/" means same-origin: the host proxies /api/* to the backend (see README). A trailing slash is tolerated.
+const SERVER_URL = (process.env.NEXT_PUBLIC_SERVER_URL ?? "http://localhost:4001").replace(/\/+$/, "");
 
 export type ClientErrorCode = ApiErrorCode | "NETWORK";
 

@@ -10,7 +10,8 @@
     "start": "node dist/server/src/server.js",
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "test": "vitest run",
-    "build:lambda": "node scripts/build-lambda.mjs"
+    "build:lambda": "node scripts/build-lambda.mjs",
+    "smoke:broker": "tsx scripts/broker-smoke.ts"
   },
   "dependencies": {
     "@aws-sdk/client-dynamodb": "^3.1151.0",

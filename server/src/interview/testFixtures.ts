@@ -151,3 +151,15 @@ export function fakeGenerate(responders: Record<string, Responder | unknown>) {
   };
   return { generate, calls };
 }
+
+/** Canned Gemini for local tools (the broker smoke script's offline mode, the offline dev server). */
+export function offlineGenerate() {
+  return fakeGenerate({
+    job_analysis: jobOutput(),
+    interview_blueprint: blueprintOutput(),
+    first_question: { openingText: "Hi, I'm Maya.", question: questionDraft() },
+    live_turn: () => liveTurnOutput(),
+    live_turn_eval: () => liveTurnEvalOutput(),
+    final_report: reportOutput(),
+  }).generate;
+}

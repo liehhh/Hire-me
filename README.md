@@ -72,8 +72,9 @@ packages.
 saved in DynamoDB against an anonymous cookie, published as `interview.plan` / `interview.evaluate` jobs
 to the hosted broker (see `interviewer-api.md`), and processed by a scheduled worker Lambda. Closing the
 tab loses nothing: the page asks the server for this browser's latest interview and continues from its state
-(pending, ready, or failed with Retry). These endpoints exist only in the Lambda app (they need DynamoDB and the
-broker), so `npm run dev` on the Express server does not serve them.
+(pending, ready, or failed with Retry). `npm run dev` serves `/api/interview*` through the same handler as the Lambda,
+with in-memory storage and an in-process broker and worker unless `TABLE_NAME` / `INTERVIEWER_BROKER_URL` + both tokens
+are set. `npm run smoke:broker` (in `server/`) runs one synthetic interview against the real broker.
 
 | Route | Purpose |
 | --- | --- |
