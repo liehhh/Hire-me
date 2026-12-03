@@ -5,6 +5,13 @@ import { DebugOverlay } from "../components/DebugOverlay";
 
 
 const title = "InterviewerAI - AI Mock Interviews Tailored to the Job";
+const ogImage = {
+  url: "/og-image.png",
+  width: 1200,
+  height: 630,
+  alt: "InterviewerAI - Practice the real thing.",
+};
+
 const description =
   "Paste a job description and get a mock interview planned for that exact role, held by a lip-synced 3D avatar, followed by a report based only on what you actually said.";
 
@@ -22,8 +29,9 @@ export const metadata: Metadata = {
     url: "/",
     title,
     description,
+    images: [ogImage],
   },
-  twitter: { card: "summary", title, description },
+  twitter: { card: "summary_large_image", title, description, images: [ogImage] },
 };
 
 export const viewport: Viewport = {
