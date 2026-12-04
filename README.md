@@ -1,13 +1,31 @@
 # InterviewerAI
 
-Paste a job description (and optionally your resume). You get an interview
-planned for that exact role and seniority, held by a lip-synced 3D avatar,
-followed by a report based only on what you actually said.
+**Live demo: https://main.d7m3rdqgkutlt.amplifyapp.com/**
+
+Paste a job description (and optionally your resume, as text, PDF or DOCX). You
+get an interview planned for that exact role and seniority, held by a
+lip-synced 3D avatar, followed by a report based only on what you actually said.
+
+## Features
+
+- **Role-specific plan**: job profile, CV profile and an interview blueprint (duration, difficulty, topic weights).
+- **Question bank with rubrics**: retrieval over `server/RAG` supplies reference questions and hidden answer criteria; nothing from the rubric reaches the browser.
+- **Voice both ways**: Deepgram Aura speaks (server-side TTS, one sentence at a time); Deepgram Nova live transcription listens, with Web Speech / on-device Whisper fallbacks. Typing always works.
+- **Low latency turns**: each live turn is a fast reply plus a background evaluation.
+- **"Let me think" button**: pause without the interviewer cutting in; longer cut-off before an answer is considered finished.
+- **Survives refresh and closing the tab**: planning and evaluation run in a background worker and are saved per browser; a mid-interview refresh resumes where it left off.
+- **Large inputs handled**: long JDs/CVs are condensed before prompting.
+- **Evidence-only report**: quotes, scores and placeholders are validated, so the report reflects what was said.
+- **Cost guards**: daily caps on Gemini, TTS and STT usage plus a per-IP limit.
+
+Stack: Next.js 16 / React 19 (static export on Amplify), Node 22 + Express locally,
+AWS Lambda + DynamoDB + SSM in production, Gemini for reasoning, TalkingHead for the avatar.
 
 ```text
 Next.js (React) ──HTTP──▶ Node/Express ──▶ Gemini (server-side only)
    │
-   └─ voice: Deepgram Aura via /api/tts ──▶ TalkingHead avatar lip-sync
+   ├─ voice out: Deepgram Aura via /api/tts ──▶ TalkingHead avatar lip-sync
+   └─ voice in:  Deepgram Nova via /api/stt/token
 ```
 
 ## Setup
@@ -35,8 +53,9 @@ npm install
 npm run dev               # Next.js on http://localhost:5173
 ```
 
-Voice input uses the Web Speech API (Chrome/Edge) with an on-device Whisper
-fallback; you can also type answers.
+Voice input uses Deepgram live transcription (short-lived token from
+`POST /api/stt/token`, enabled with `STT_ENABLED=true`, same Deepgram key), with the
+Web Speech API (Chrome/Edge) and on-device Whisper as fallbacks; you can also type answers.
 
 The interviewer's voice is Deepgram Aura, synthesized by the server through
 `POST /api/tts` one sentence at a time and decoded in the browser, so it sounds
@@ -119,6 +138,10 @@ server/src/
     report.ts                   Report validation pass (quotes, scores, placeholders)
     session.ts                  In-memory session store with TTL
     inputSchemas.ts             Request validation (Zod)
+    condense.ts                 Shrinks oversized JD/CV text before prompting
+  knowledge/                    Question bank retrieval + answer rubrics (server/RAG)
+  jobs/                         Saved interviews, broker client, background worker
+  lambda/                       Lambda handler/app (API, TTS, STT, worker)
   services/
     rateLimiter.ts              Global Gemini budget + per-IP HTTP limit
     gemini/                     Client, prompts, Zod schemas, error mapping
@@ -127,6 +150,8 @@ client/src/
   api/interviewApi.ts           Typed backend client
   components/                   SetupForm, InterviewPrep, CallRoom, FeedbackDashboard
   features/tts/                 Speech (cloud client, playback, visemes)
+  features/conversation/        Conversation state machine and hook
+  hooks/                        Voice input (Deepgram, Web Speech, Whisper)
   features/avatar/              Avatar lip-sync adapter
 ```
 
@@ -164,12 +189,15 @@ cd server && npm run build:lambda && cd ..
 sam deploy --guided        # accept defaults; note the ApiUrl output
 ```
 
+Production deployment of this project: https://main.d7m3rdqgkutlt.amplifyapp.com/
+
 Then in the Amplify console: *Host web app* > connect this repo > Amplify
-detects `amplify.yml` (app root `client`). Add the environment variable
+detects `amplify.yml` (app root `client`, static export, Node 22). Add the environment variable
 `NEXT_PUBLIC_SERVER_URL` = the `ApiUrl` output **without the trailing slash**,
 and deploy. Finally re-run `sam deploy` with `ClientOrigin` set to your Amplify
 URL (e.g. `https://main.abc123.amplifyapp.com`) so the browser is allowed to call the API.
 
 Cost guards: `GeminiCallsPerDay` (default 300) caps the whole deployment's
-Gemini usage per day, the per-IP limit still applies, and DynamoDB runs on 5/5
+Gemini usage per day, `TtsCharsPerDay` and `SttSessionsPerDay` cap voice usage,
+the per-IP limit still applies, and DynamoDB runs on 5/5
 provisioned capacity, which is inside the always-free tier.
