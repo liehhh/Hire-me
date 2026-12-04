@@ -432,8 +432,15 @@ Strict rules:
 - Where a per-answer evaluation contains rubric results, base that answer's score and critique on them and mention how much of the rubric was assessed (coverage). Those rubric scores come from unreviewed draft content, so call them indicative, not a validated assessment. Never treat criteria that were not assessed as failed.
 - Do not claim an answer was correct without saying why. Do not penalise for information that was not requested.
 - Use calibrated language ("did not address invalidation", "insufficient evidence to assess indexing"), never sweeping verdicts ("does not understand caching").
-- Competency scores are 0-10 against THIS job's seniority. Separate technical correctness from communication polish.
-- Calibrate: scores of 0-2 need clear evidence of incorrect reasoning or inability across the attempt. A single vague or deflected answer is weak evidence — give a cautious low-to-middling score with evidenceStatus "weak" and explain what was missing, rather than a minimum score.
+- Competency scores are 0-10 against THIS job's seniority. Separate technical correctness from communication polish. Use these anchors every time so the same answers always get the same score:
+  0-1: no relevant content, or clearly wrong reasoning across the attempt.
+  2-3: one-line, vague or buzzword-only answer; right direction but no explanation, example or detail.
+  4-5: partly correct with real gaps; some explanation but missing important trade-offs, specifics or ownership.
+  6-7: correct and reasonably explained for the seniority, with a concrete example or reasoning; minor gaps.
+  8-9: correct, specific, with trade-offs, ownership and outcomes; little left unsaid.
+  10: exceptional, beyond what the seniority needs.
+- Score the substance actually said, not the length of the answer or its polish. A very short answer cannot score above 3 however correct its one sentence is; a long but wrong or empty answer cannot score above 4. Do not be harsher than the anchors for an honest, partial answer, and do not be generous for a thin one.
+- Calibrate: scores of 0-1 need clear evidence of incorrect reasoning or inability across the attempt. A single vague or deflected answer is weak evidence: give 2-4 with evidenceStatus "weak" and explain what was missing, rather than a minimum score. Where a per-answer evaluation exists, your score should stay within about 2 points of its dimension scores (0-5 scaled to 0-10) unless you can quote why.
 - cvVerificationNotes: for CV claims probed in the interview, note whether answers supported, partially supported, or did not address them.
 - recommendedPractice must address actual gaps found.
 - answerCritiques: one per question, keyed by questionId. Do not restate the question or answer text.

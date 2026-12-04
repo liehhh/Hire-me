@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { normalizeBlueprint } from "./blueprint.js";
-import { buildValidatedReport, weightedOverallScore, type AnsweredQuestion } from "./report.js";
+import { buildValidatedReport, substanceCap, weightedOverallScore, type AnsweredQuestion } from "./report.js";
 import type { InterviewSession } from "./session.js";
 import { blueprintOutput, jobOutput, reportOutput } from "./testFixtures.js";
 import { isFaithfulQuote } from "./text.js";
@@ -86,6 +86,43 @@ describe("weightedOverallScore", () => {
   });
 });
 
+describe("score calibration", () => {
+  const entry = (score: number) => ({
+    competency: "React fundamentals",
+    score,
+    evidenceStatus: "partial" as const,
+    supportingQuotes: [],
+    concerns: [],
+  });
+  const run = (answer: string, modelScore: number, evalLevel: number) =>
+    buildValidatedReport(
+      reportOutput({ competencyScores: [entry(modelScore)] }),
+      session({
+        evaluations: [{ questionId: "q1", competency: "React fundamentals", answerTurnId: "t1", evaluation: evaluation(evalLevel) }],
+      }),
+      [{ ...answered[0], answer }],
+      START + 30 * 60_000
+    );
+
+  it("caps a tiny answer even when the model scored it well", () => {
+    const report = run("I use props.", 8, 4);
+    expect(report.competencyScores[0].score).toBeLessThanOrEqual(2);
+    expect(report.recommendation).toBe("insufficient_evidence");
+  });
+
+  it("pulls an outlier-harsh score up toward the per-answer evaluation for a real answer", () => {
+    const long = Array(90).fill("state lives in the closest common parent and flows down as props").join(" ");
+    const report = run(long, 1, 4);
+    expect(report.competencyScores[0].score).toBeGreaterThanOrEqual(3.5); // model said 1
+  });
+
+  it("substanceCap grows with answer length", () => {
+    expect(substanceCap(3)).toBe(2);
+    expect(substanceCap(30)).toBe(6);
+    expect(substanceCap(200)).toBe(10);
+  });
+});
+
 describe("isFaithfulQuote", () => {
   it("accepts exact and lightly-edited quotes, rejects fabricated ones", () => {
     const corpus = answered[0].answer;
@@ -117,11 +154,12 @@ describe("buildValidatedReport", () => {
     );
     const react = report.competencyScores.find((c) => c.competency === "React fundamentals")!;
     const js = report.competencyScores.find((c) => c.competency === "JavaScript fundamentals")!;
-    expect(react.score).toBe(7);
+    // 7 from the model, but a ~25-word answer can't evidence more than 6.
+    expect(react.score).toBe(6);
     expect(js.score).toBeNull();
     expect(js.evidenceStatus).toBe("insufficient_evidence");
     expect(js.supportingQuotes).toEqual([]);
-    expect(report.overallScore).toBe(70);
+    expect(report.overallScore).toBe(60);
     // Only one of the critical competencies has evidence -> not enough to recommend.
     expect(report.recommendation).toBe("insufficient_evidence");
     expect(report.missingEvidence.join(" ")).toMatch(/JavaScript fundamentals/);
