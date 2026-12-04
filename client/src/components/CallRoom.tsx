@@ -16,6 +16,7 @@ import {
   CheckCircle2,
   FileText,
   Keyboard,
+  Brain,
 } from "lucide-react";
 import { breadcrumb } from "../lib/debugLog";
 import { urlFlag } from "../lib/device";
@@ -396,6 +397,17 @@ export function CallRoom({ analysis, onEnd }: CallRoomProps) {
           )}
           {convo.notice && liveText && <p className="mt-1 text-xs text-amber-300">{convo.notice}</p>}
         </div>
+
+        <button
+          type="button"
+          onClick={convo.toggleThinking}
+          aria-pressed={convo.thinking}
+          disabled={state !== "candidate_speaking" && state !== "waiting_for_candidate"}
+          title={convo.thinking ? "Auto cut-off is off. Click to turn it back on." : "Pause auto cut-off while you think."}
+          className={`flex h-12 shrink-0 items-center justify-center gap-2 rounded-full px-5 text-[15px] font-medium transition active:scale-[0.98] disabled:cursor-not-allowed disabled:opacity-30 ${convo.thinking ? "bg-amber-400 text-black" : "bg-white/10 text-white hover:bg-white/15"}`}
+        >
+          <Brain className="h-4 w-4" /> {convo.thinking ? "Thinking… (tap to resume)" : "Let me think"}
+        </button>
 
         <button
           onClick={convo.finishAnswer}

@@ -271,6 +271,25 @@ describe("useConversation (strict half-duplex)", () => {
     expect(result.current.state).toBe("ai_speaking"); // the (instant) response is being spoken
   });
 
+  it("Let me think: no auto cut-off while on, transcription continues, and it can be turned off again", async () => {
+    const { result } = await startedAndListening();
+    await say("Part one.");
+    act(() => result.current.toggleThinking());
+    expect(result.current.thinking).toBe(true);
+    act(() => mic.callbacks!.onUtteranceEnd?.()); // the engine's pause signal is ignored too
+    await tick(AUTO_FINISH_SILENCE_MS * 3);
+    expect(api.respond).not.toHaveBeenCalled();
+    await say("Part two."); // still being transcribed
+    await tick(AUTO_FINISH_SILENCE_MS * 3);
+    expect(api.respond).not.toHaveBeenCalled();
+    expect(result.current.finalTranscript).toBe("Part one. Part two.");
+
+    act(() => result.current.toggleThinking()); // cut-off is back
+    await tick(AUTO_FINISH_SILENCE_MS + 100);
+    expect(api.respond).toHaveBeenCalledTimes(1);
+    expect(api.respond.mock.calls[0][0]).toMatchObject({ candidateTranscript: "Part one. Part two.", completionReason: "silence" });
+  });
+
   it("20: the candidate can speak for the full answer duration, then it is submitted", async () => {
     const { result } = await startedAndListening();
     const steps = Math.floor((MAX_ANSWER_DURATION_MS - 1_000) / 2_000);

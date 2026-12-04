@@ -129,6 +129,9 @@ export function useConversation(options: {
   const [micError, setMicError] = useState<string | null>(null);
   const [error, setError] = useState<ConversationError | null>(null);
   const [answerStartedAt, setAnswerStartedAt] = useState<number | null>(null);
+  // "Take your time": while on, a pause never ends the answer; only Done speaking does.
+  const thinkingRef = useRef(false);
+  const [thinking, setThinkingState] = useState(false);
 
   const tts = useSpeech({ avatar: options.avatar });
 
@@ -187,6 +190,7 @@ export function useConversation(options: {
     },
     onUtteranceEnd: () => {
       // The speech engine heard a real pause after words: don't wait out the silence timer.
+      if (thinkingRef.current) return;
       if (machine.state === "candidate_speaking" && finalTranscriptRef.current.trim()) {
         finishAnswerRef.current("silence");
       }
@@ -205,8 +209,22 @@ export function useConversation(options: {
     if (machine.state !== "candidate_speaking") return;
     // Any sign of speech cancels a pending auto-finish.
     clearSilenceTimer();
+    if (thinkingRef.current) return;
     silenceTimerRef.current = setTimeout(() => finishAnswerRef.current("silence"), AUTO_FINISH_SILENCE_MS);
   }
+
+  /** Pauses (or resumes) automatic cut-off. Transcription keeps running either way. */
+  const toggleThinking = () => {
+    const on = !thinkingRef.current;
+    thinkingRef.current = on;
+    setThinkingState(on);
+    if (on) clearSilenceTimer();
+    else if (machine.state === "candidate_speaking" && finalTranscriptRef.current.trim()) {
+      // Back to normal: the usual pause now counts from this moment.
+      clearSilenceTimer();
+      silenceTimerRef.current = setTimeout(() => finishAnswerRef.current("silence"), AUTO_FINISH_SILENCE_MS);
+    }
+  };
 
   // --- ending ------------------------------------------------------------------
   const complete = () => {
@@ -235,6 +253,8 @@ export function useConversation(options: {
   const openCandidateTurn = (useMic: boolean) => {
     if (!machine.transition("waiting_for_candidate")) return;
     clearTimers();
+    thinkingRef.current = false;
+    setThinkingState(false);
     resetCandidateTranscript();
     lockedAnswerRef.current = null;
     setLockedAnswer(null);
@@ -525,6 +545,8 @@ export function useConversation(options: {
     micError,
     error,
     answerStartedAt,
+    thinking,
+    toggleThinking,
     tts,
     voice,
     finishAnswer: () => void finishCandidateAnswer("manual"),
