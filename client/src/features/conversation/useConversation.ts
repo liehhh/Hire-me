@@ -36,7 +36,7 @@ export const POST_AI_PAUSE_MS = 150;
  * second of this is dead air before the interviewer reacts, so it is kept
  * short; speech activity restarts it, so a pause to think rarely trips it.
  */
-export const AUTO_FINISH_SILENCE_MS = 3_500;
+export const AUTO_FINISH_SILENCE_MS = 8_000;
 /**
  * Safety net for a mic left running, not a limit on long answers: candidates
  * may talk for as long as they need.
@@ -448,7 +448,13 @@ export function useConversation(options: {
       if (!transcript) {
         setNotice("I couldn't hear an answer. Please try again.");
         machine.transition("candidate_speaking");
-        if (voice.isSupported) voice.start();
+        // clearTimers() above also cleared the answer cap; re-arm it, or this turn has no end at all.
+        // The silence timer restarts on the next real speech (onCandidateActivity).
+        maxAnswerTimerRef.current = setTimeout(() => finishAnswerRef.current("timeout"), MAX_ANSWER_DURATION_MS);
+        if (voice.isSupported) {
+          setMicError(null);
+          voice.start();
+        }
         return;
       }
 

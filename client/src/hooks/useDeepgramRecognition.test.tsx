@@ -126,7 +126,7 @@ describe("useDeepgramRecognition", () => {
     expect(ws.protocols).toEqual(["bearer", "temp-token"]);
     expect(ws.url).toContain("model=nova-3");
     expect(ws.url).toContain("sample_rate=48000");
-    expect(ws.url).toContain("utterance_end_ms=2000");
+    expect(ws.url).toContain("utterance_end_ms=6000");
 
     // The candidate starts talking before the socket is open: nothing may be lost.
     act(() => FakeNode.last.frame(new Float32Array(2_048).fill(0.5)));

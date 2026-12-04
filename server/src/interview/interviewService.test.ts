@@ -111,6 +111,18 @@ describe("InterviewService", () => {
     expect(store.get(sessionId).competenciesCovered).toContain("React fundamentals");
   });
 
+  it("a start after a reload continues from the open question instead of replaying question one", async () => {
+    const { service, calls, sessionId, start } = await startedInterview();
+    const res = await service.respond(answer(sessionId, 1, start.firstQuestion.id, "State is owned by the component."));
+    const before = calls.length;
+
+    const resumed = await service.start({ sessionId });
+    expect(resumed.turnId).toBe(2);
+    expect(resumed.firstQuestion.id).toBe(res.nextQuestion!.id);
+    expect(resumed.firstQuestion.id).not.toBe(start.firstQuestion.id);
+    expect(calls).toHaveLength(before); // no Gemini call
+  });
+
   it("returns the committed response for a duplicate submission without calling Gemini again", async () => {
     const { service, sessionId, start, calls } = await startedInterview();
     const a = await service.respond(answer(sessionId, 1, start.firstQuestion.id, "An answer."));

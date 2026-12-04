@@ -23,7 +23,7 @@ const TOKEN_SAFETY_MS = 10_000;
 /** ~40 ms of audio per message at 48 kHz. */
 const SEND_BATCH_SAMPLES = 2_048;
 /** The speaker is considered done after this much silence (Deepgram's minimum is 1000). */
-const UTTERANCE_END_MS = 2_000;
+const UTTERANCE_END_MS = 6_000;
 const MAX_RECONNECTS = 2;
 
 const MIC_BLOCKED = "Microphone access was blocked. Allow it in the browser, or type your answer.";

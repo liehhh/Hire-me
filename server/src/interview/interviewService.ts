@@ -284,6 +284,17 @@ export class InterviewService {
       ? this.store.get(input.sessionId)
       : this.restoreSession(input);
 
+    // The page was reloaded mid-interview: carry on from the question that is open now, not from question one.
+    if (session.status === "active" && session.currentQuestion && session.turnId > 1) {
+      return {
+        sessionId: session.sessionId,
+        turnId: session.turnId,
+        persona: session.persona,
+        firstQuestion: session.currentQuestion,
+        openingText: "Welcome back. Let's pick up where we left off.",
+        progress: progressOf(session, this.now()),
+      };
+    }
     if (session.startResponse) return session.startResponse;
     if (session.startPromise) return session.startPromise;
     if (session.status !== "prepared") {
