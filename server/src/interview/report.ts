@@ -37,12 +37,19 @@ export function recommendationForScore(score: number): Recommendation {
   return RECOMMENDATION_BANDS.find(([min]) => score >= min)![1];
 }
 
-/** Weighted mean over competencies WITH evidence only, scaled to 0..100. */
+/**
+ * Weighted score out of 100 across ALL competencies. A competency with no
+ * evidence contributes 0: an interview that only tested 2 of 6 topics cannot
+ * score like one that tested all of them. (Those competencies are still shown
+ * as "insufficient evidence", not as failures, and a no-evidence interview
+ * returns null.)
+ */
 export function weightedOverallScore(scores: Pick<CompetencyScore, "score" | "weight">[]): number | null {
-  const withEvidence = scores.filter((s) => s.score !== null && s.weight > 0);
-  const denom = withEvidence.reduce((sum, s) => sum + s.weight, 0);
+  const weighted = scores.filter((s) => s.weight > 0);
+  if (!weighted.some((s) => s.score !== null)) return null;
+  const denom = weighted.reduce((sum, s) => sum + s.weight, 0);
   if (denom === 0) return null;
-  const num = withEvidence.reduce((sum, s) => sum + (s.score as number) * s.weight, 0);
+  const num = weighted.reduce((sum, s) => sum + (s.score ?? 0) * s.weight, 0);
   return Math.round((num / denom) * 10);
 }
 
@@ -186,6 +193,11 @@ export function buildValidatedReport(
 
   // 11. Overall score is computed, never taken from the model.
   const overallScore = weightedOverallScore(competencyScores);
+  const unassessed = competencyScores.filter((c) => c.score === null && c.weight > 0);
+  if (overallScore !== null && unassessed.length > 0) {
+    const share = Math.round((unassessed.reduce((n, c) => n + c.weight, 0) / (weights.reduce((n, w) => n + w.weight, 0) || 1)) * 100);
+    notes.push(`The overall score counts the ${unassessed.length} competencies with no evidence (${share}% of the weight) as 0, so it reflects how much of the role was actually demonstrated.`);
+  }
 
   const totalWeight = weights.reduce((s, w) => s + w.weight, 0) || 1;
   const coveredWeight = competencyScores.filter((c) => c.score !== null).reduce((s, c) => s + c.weight, 0);

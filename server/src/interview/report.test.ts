@@ -75,13 +75,24 @@ const answered: AnsweredQuestion[] = [
 ];
 
 describe("weightedOverallScore", () => {
-  it("excludes untested competencies from the denominator", () => {
+  it("counts untested competencies as zero, so one good answer cannot score high", () => {
     expect(
       weightedOverallScore([
         { score: 8, weight: 0.5 },
         { score: null, weight: 0.5 },
       ])
-    ).toBe(80);
+    ).toBe(40);
+    // 6.3 on 21% of the role plus 3 on 8%, nothing else: ~15, not ~54.
+    expect(
+      weightedOverallScore([
+        { score: 6.3, weight: 0.21 },
+        { score: null, weight: 0.21 },
+        { score: null, weight: 0.21 },
+        { score: null, weight: 0.17 },
+        { score: null, weight: 0.13 },
+        { score: 3, weight: 0.08 },
+      ])
+    ).toBe(15);
     expect(weightedOverallScore([{ score: null, weight: 1 }])).toBeNull();
   });
 });
@@ -159,7 +170,7 @@ describe("buildValidatedReport", () => {
     expect(js.score).toBeNull();
     expect(js.evidenceStatus).toBe("insufficient_evidence");
     expect(js.supportingQuotes).toEqual([]);
-    expect(report.overallScore).toBe(60);
+    expect(report.overallScore).toBeLessThan(30);
     // Only one of the critical competencies has evidence -> not enough to recommend.
     expect(report.recommendation).toBe("insufficient_evidence");
     expect(report.missingEvidence.join(" ")).toMatch(/JavaScript fundamentals/);
