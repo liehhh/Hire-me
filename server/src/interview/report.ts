@@ -92,6 +92,7 @@ function scrubInventedNumbers(text: string, evidenceCorpus: string): { text: str
     count++;
     return `[insert the real metric]${m.match(/[.,]+$/)?.[0] ?? ""}`;
   });
+  // eslint-disable-next-line no-control-regex -- NUL is the placeholder delimiter
   const restored = scrubbed.replace(/\u0000(\d+)\u0000/g, (_m, i) => placeholders[Number(i)]);
   return { text: restored.replace(/\s+/g, " ").trim(), count };
 }
@@ -270,7 +271,9 @@ export function buildValidatedReport(
     const corpus = `${qa.answer}\n${session.resumeText}`;
     const facts = ia.factsStatedByCandidate.filter((f) => supportRatio(f, corpus) >= 0.6);
     scrubbed += ia.factsStatedByCandidate.length - facts.length;
-    let { text, count } = scrubInventedNumbers(ia.exampleAnswer, corpus);
+    const scrubResult = scrubInventedNumbers(ia.exampleAnswer, corpus);
+    let text = scrubResult.text;
+    const count = scrubResult.count;
     scrubbed += count;
     // Technologies named in the question itself are fair to reference.
     for (const term of inventedTerms(text, terms, `${corpus}\n${qa.question}`)) {

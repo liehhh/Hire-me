@@ -81,7 +81,10 @@ describe("CloudSpeechClient", () => {
     await tick();
     expect(fetchAudio).toHaveBeenCalledTimes(4);
     pending.slice(1).forEach((release) => release());
-    while (pending.length < 6) await tick(), pending.forEach((release) => release());
+    while (pending.length < 6) {
+      await tick();
+      pending.forEach((release) => release());
+    }
     await expect(done).resolves.toBe("completed");
   });
 

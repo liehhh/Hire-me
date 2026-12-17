@@ -51,7 +51,7 @@ async function requestJson<T>(method: "GET" | "POST", route: string, body?: unkn
       // The anonymous-session cookie identifies this browser to the saved-interview endpoints.
       credentials: "include",
     });
-  } catch (err) {
+  } catch {
     if (signal?.aborted) throw new ApiRequestError("CANCELLED", "Request cancelled.", false);
     throw new ApiRequestError(
       "NETWORK",

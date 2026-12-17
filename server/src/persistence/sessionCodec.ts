@@ -27,7 +27,9 @@ type Persisted = Omit<
 
 export function encodeSession(session: InterviewSession): Buffer {
   const { startPromise, inFlight, reportPromise, responses, reportError, ...durable } = session;
-  void startPromise, void inFlight, void reportPromise;
+  void startPromise;
+  void inFlight;
+  void reportPromise;
   const persisted: Persisted = {
     ...durable,
     responses: [...responses.entries()],

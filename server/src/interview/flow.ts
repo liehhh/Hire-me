@@ -1,6 +1,5 @@
 import type {
   AnswerEvaluation,
-  EvidenceLedgerItem,
   InterviewProgress,
   NextAction,
 } from "../../../shared/interviewTypes.js";
