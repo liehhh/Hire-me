@@ -13,3 +13,4 @@ client/out/
 next-env.d.ts
 server/lambda-dist/
 server/.aws-sam/
+test-results/

@@ -1,5 +1,7 @@
 # InterviewerAI
 
+[![CI](https://github.com/liehhh/Hire-me/actions/workflows/ci.yml/badge.svg)](https://github.com/liehhh/Hire-me/actions/workflows/ci.yml)
+
 **Live demo: https://main.d7m3rdqgkutlt.amplifyapp.com/**
 
 Paste a job description (and optionally your resume, as text, PDF or DOCX). You
